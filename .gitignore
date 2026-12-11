@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Environment
+.env
+
+# Drivers
+driver*
+
+# PyInstaller
+build/
+dist/
+
+# Executables
+*.exe

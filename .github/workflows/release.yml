@@ -1,0 +1,69 @@
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release'
+        required: true
+        default: 'v0.1.0'
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Windows executable
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Build executable
+        run: uv run pyinstaller --clean --noconfirm --onefile --icon=NULL --name hotspot-share src/hotspot.py
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: hotspot-share-windows
+          path: dist/hotspot-share.exe
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download executable
+        uses: actions/download-artifact@v4
+        with:
+          name: hotspot-share-windows
+          path: dist/
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: hotspot-share ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          make_latest: true
+          files: dist/hotspot-share.exe
