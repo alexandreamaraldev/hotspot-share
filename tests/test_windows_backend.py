@@ -80,6 +80,7 @@ def winrt():
     tethering.create_from_connection_profile.return_value = manager
 
     with patch.object(win.network, "adapters_by_guid", return_value=names), \
+         patch.object(win.usbmux, "device_names", return_value=["Pedro"]), \
          patch.object(win.NetworkInformation, "get_internet_connection_profile", return_value=internet), \
          patch.object(win.NetworkInformation, "get_connection_profiles", return_value=profiles), \
          patch.object(win.WiFiAdapter, "find_all_adapters_async", return_value=AsyncResult(wifi)), \
@@ -108,7 +109,7 @@ def test_list_sources_skips_unbound_profiles(winrt) -> None:
     sources = make().list_sources()
     assert [(s.name, s.adapter, s.connected, s.primary, s.device) for s in sources] == [
         ("Home", "Wi-Fi", False, False, None),
-        ("iPhone", "Ethernet 3", True, True, "iPhone"),
+        ("iPhone", "Ethernet 3", True, True, 'iPhone "Pedro"'),
     ]
 
 

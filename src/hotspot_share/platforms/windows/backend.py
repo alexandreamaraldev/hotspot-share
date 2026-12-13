@@ -20,6 +20,7 @@ from winrt.windows.networking.networkoperators import (
 
 from ...config import HotspotSettings
 from ...errors import HotspotError
+from ... import usbmux
 from ...models import DriverStatus, HotspotStatus, Source, Transmitter
 from ...selection import find_one, normalize_guid
 from . import iphone, network
@@ -95,6 +96,11 @@ class WindowsHotspotBackend:
         internet = NetworkInformation.get_internet_connection_profile()
         primary = _profile_key(internet) if internet is not None else None
 
+        phones = [info for info in names.values() if iphone.device_label(info.description)]
+        # With several phones there is no telling which adapter is which, so only
+        # a lone phone gets its name; otherwise the plain "iPhone" label stays.
+        phone_names = usbmux.device_names() if len(phones) == 1 else []
+
         candidates = []
         for profile in NetworkInformation.get_connection_profiles():
             key = _profile_key(profile)
@@ -109,7 +115,7 @@ class WindowsHotspotBackend:
                 connected=profile.get_network_connectivity_level()
                 == NetworkConnectivityLevel.INTERNET_ACCESS,
                 primary=key == primary,
-                device=iphone.device_label(info.description) if info else None,
+                device=_device(info, phone_names) if info else None,
             )
             candidates.append(_Candidate(model, profile))
         return candidates
@@ -223,6 +229,13 @@ def _driver_version() -> str | None:
         return iphone.installed_version()
     except OSError as error:
         raise HotspotError(f"Cannot query Windows Installer: {error}") from error
+
+
+def _device(info: network.AdapterInfo, phone_names: list[str]) -> str | None:
+    label = iphone.device_label(info.description)
+    if label and len(phone_names) == 1:
+        return f'{label} "{phone_names[0]}"'
+    return label
 
 
 def _profile_key(profile) -> tuple[str, str] | None:
