@@ -145,7 +145,9 @@ Turn on **Personal Hotspot**, plug the iPhone in and tap **Trust**.
   software. Only x64 Windows is supported; on ARM64 install the *Apple Devices*
   app from the Microsoft Store instead.
 - **Linux** downloads nothing: the `ipheth` kernel module and `usbmuxd` from
-  your distribution are enough. `driver` reports which one is missing.
+  your distribution are enough. `driver` reports which one is missing. When
+  `usbmuxd` is running, the phone's real name is shown in `list`, just like on
+  Windows.
 
 ### Android
 

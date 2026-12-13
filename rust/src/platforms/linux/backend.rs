@@ -272,7 +272,8 @@ mod real {
 
     use super::super::{nl80211, sysfs};
     use super::Host;
-    use crate::models::{DriverStatus, Phone};
+    use crate::models::{DriverStatus, Phone, PhoneKind};
+    use crate::usbmux;
 
     /// The running machine: `/sys`, `/lib/modules`, `$PATH` and nl80211.
     pub struct RealHost;
@@ -282,7 +283,18 @@ mod real {
             nl80211::station_count(interface)
         }
         fn identify_phone(&self, interface: &str) -> Option<Phone> {
-            sysfs::identify(interface, Path::new("/"))
+            let root = Path::new("/");
+            let mut phone = sysfs::identify(interface, root)?;
+            if phone.kind == PhoneKind::IPhone
+                && let Some(serial) = sysfs::iphone_serial(interface, root)
+            {
+                let norm = usbmux::normalize_serial(&serial);
+                phone.name = usbmux::connected_devices_unix()
+                    .into_iter()
+                    .find(|d| d.serial == norm)
+                    .map(|d| d.name);
+            }
+            Some(phone)
         }
         fn iphone_status(&self) -> DriverStatus {
             let root = Path::new("/");
@@ -626,6 +638,40 @@ mod tests {
         assert_eq!(
             sources,
             HashMap::from([("Wired".into(), None), ("Pixel".into(), Some(phone))])
+        );
+    }
+
+    #[test]
+    fn list_sources_labels_iphone_by_its_name() {
+        let bus = bus();
+        let usb0 = bus.add_device("usb0", ETHERNET_TYPE);
+        let iphone_conn = bus.add_connection(ethernet_settings("iPhone USB"));
+        bus.activate(
+            &iphone_conn,
+            &[&usb0],
+            "802-3-ethernet",
+            ACTIVE_STATE_ACTIVATED,
+        );
+        let phone = Phone {
+            kind: PhoneKind::IPhone,
+            name: Some("Alexandre's iPhone".into()),
+        };
+        let host = FakeHost {
+            phones: HashMap::from([("usb0", phone.clone())]),
+            ..Default::default()
+        };
+        let sources: HashMap<String, Option<Phone>> = backend(&bus, host)
+            .list_sources()
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.name, s.phone))
+            .collect();
+        assert_eq!(
+            sources["iPhone USB"],
+            Some(Phone {
+                kind: PhoneKind::IPhone,
+                name: Some("Alexandre's iPhone".into()),
+            })
         );
     }
 

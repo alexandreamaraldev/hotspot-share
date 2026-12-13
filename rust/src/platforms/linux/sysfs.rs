@@ -73,11 +73,25 @@ pub fn iphone_status(
     }
 }
 
+/// The USB serial number for an iPhone tethering over `interface`.
+///
+/// The serial lives one level above the USB interface device in sysfs
+/// (`device/../serial`). It matches the `SerialNumber` that usbmuxd reports,
+/// so the two can be joined to look up the phone's real name.
+pub fn iphone_serial(interface: &str, root: &Path) -> Option<String> {
+    let device = root.join("sys/class/net").join(interface).join("device");
+    let raw = fs::read_to_string(device.join("..").join("serial")).ok()?;
+    let s = raw.trim();
+    if s.is_empty() { None } else { Some(s.to_owned()) }
+}
+
 /// The phone behind network `interface`, `None` for any other device.
 ///
 /// The kernel binds each kind of phone to its own network driver: `ipheth` for
 /// an iPhone, `rndis_host` for Android's USB tethering. `device/uevent` names
 /// the driver and the USB device's `product` file holds the name it reports.
+/// The iPhone's real name is not available here; callers that have usbmuxd
+/// devices can join on [`iphone_serial`] to fill it in.
 pub fn identify(interface: &str, root: &Path) -> Option<Phone> {
     let device = root.join("sys/class/net").join(interface).join("device");
     let uevent = fs::read(device.join("uevent")).ok()?;
@@ -90,11 +104,11 @@ pub fn identify(interface: &str, root: &Path) -> Option<Phone> {
         "rndis_host" => PhoneKind::Android,
         _ => return None,
     };
-    // The iPhone's USB product is just "iPhone"; its real name needs usbmuxd.
     let name = match kind {
         PhoneKind::Android => fs::read(device.join("..").join("product"))
             .ok()
             .and_then(|product| clean_name(&String::from_utf8_lossy(&product))),
+        // Name is read separately via iphone_serial + usbmuxd.
         PhoneKind::IPhone => None,
     };
     Some(Phone { kind, name })
@@ -290,6 +304,24 @@ mod tests {
                 name: None
             })
         );
+    }
+
+    #[test]
+    fn iphone_serial_is_read_from_sysfs() {
+        let root = Root::new("serial");
+        root.interface("eth1", Some("ipheth"), None)
+            .write("sys/class/net/eth1/serial", "00008101-00012D542E28801E\n");
+        assert_eq!(
+            iphone_serial("eth1", &root.0).as_deref(),
+            Some("00008101-00012D542E28801E")
+        );
+    }
+
+    #[test]
+    fn iphone_serial_missing_gives_none() {
+        let root = Root::new("noserial");
+        root.interface("eth1", Some("ipheth"), None);
+        assert_eq!(iphone_serial("eth1", &root.0), None);
     }
 
     #[test]
