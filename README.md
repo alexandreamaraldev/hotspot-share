@@ -36,11 +36,13 @@ uv run hotspot-share list     # Wi-Fi adapters (transmitters) and connections (s
 uv run hotspot-share start
 uv run hotspot-share stop
 uv run hotspot-share status   # default command
+uv run hotspot-share driver   # is the iPhone USB driver installed?
+uv run hotspot-share driver --install   # Windows: download it from Apple and install
 uv run hotspot-share --version
 uv run hotspot-share --help
 ```
 
-`list`, `status`, and `stop` work without a `.env` file. Only `start` requires
+`list`, `status`, `stop`, and `driver` work without a `.env` file. Only `start` requires
 `HOTSPOT_SSID` and `HOTSPOT_PASSWORD`.
 
 ## Choosing the transmitter and the source
@@ -70,6 +72,31 @@ share another connection, give it a lower `ipv4.route-metric`. Starting the
 hotspot recreates the dedicated `hotspot-share` NetworkManager profile so
 changes to its SSID and password take effect.
 
+## iPhone over USB
+
+To share an iPhone's connection over USB, turn on **Personal Hotspot** on the
+iPhone, plug it in and tap **Trust**. It then appears as a source in `list`.
+
+**Windows** needs Apple's driver (*Apple Mobile Device Support*, the
+"Apple Mobile Device Ethernet" adapter). Without it the iPhone shows up only as
+a camera and no source appears. `hotspot-share driver` reports whether it is
+installed; `hotspot-share driver --install` installs it:
+
+1. downloads `AppleMobileDeviceSupport64.msi` **directly from Apple's CDN**
+   (`swcdn.apple.com`). The installer is never redistributed by this project;
+2. rejects it unless it matches the SHA-256 pinned in
+   `platforms/windows/iphone.py` **and** carries a valid Authenticode
+   signature from *Apple Inc.* (`WinVerifyTrust`); the file is kept locked
+   against writes from verification until the install finishes;
+3. runs `msiexec` through a UAC prompt; approve it to continue.
+
+Already installed? It does nothing unless you pass `--force`. Apple's license
+terms apply to the installed software. Only x64 Windows is supported; on ARM64
+install the *Apple Devices* app from the Microsoft Store instead.
+
+**Linux** downloads nothing: the `ipheth` kernel module and `usbmuxd` from your
+distribution are enough. `hotspot-share driver` reports which one is missing.
+
 ## Development
 
 ```bash
@@ -88,7 +115,12 @@ uv export -o requirements.txt
 
 1. Bump `[project].version` in `pyproject.toml`, then run `uv lock` and
    `uv export -o requirements.txt`.
-2. Commit, then tag with the same version: `git tag v0.2.0 && git push --tags`.
+2. If Apple pulled the pinned iPhone driver (`driver --install` reports it),
+   update `DRIVER_URL`, `DRIVER_SHA256` and `DRIVER_VERSION` in
+   `src/hotspot_share/platforms/windows/iphone.py` from the
+   `Apple.AppleMobileDeviceSupport` winget manifest
+   (`winget show Apple.AppleMobileDeviceSupport`).
+3. Commit, then tag with the same version: `git tag v0.2.0 && git push --tags`.
 
 The release workflow runs the tests, refuses tags that don't match the
 `pyproject.toml` version, builds `hotspot-share.exe`, smoke-tests it, and
