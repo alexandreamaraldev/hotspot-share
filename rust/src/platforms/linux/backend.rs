@@ -42,6 +42,7 @@ impl Candidate for Source {
         [self.name.as_str(), self.id.as_str()]
             .into_iter()
             .chain(self.adapter.split(", "))
+            .chain(self.phone.as_ref().and_then(|p| p.name.as_deref()))
             .collect()
     }
     fn label(&self) -> String {
@@ -830,6 +831,33 @@ mod tests {
             "Timed out after 30s waiting for the hotspot to activate."
         );
         assert_eq!(backend.host.sleeps.borrow().len(), 60);
+    }
+
+    #[test]
+    fn source_can_be_chosen_by_phone_name() {
+        let bus = bus();
+        let usb0 = bus.add_device("usb0", ETHERNET_TYPE);
+        let iphone_conn = bus.add_connection(ethernet_settings("Conexão cabeada 1"));
+        let primary = bus.activate(
+            &iphone_conn,
+            &[&usb0],
+            "802-3-ethernet",
+            ACTIVE_STATE_ACTIVATED,
+        );
+        bus.0.borrow_mut().primary = Some(primary);
+        let host = FakeHost {
+            phones: HashMap::from([(
+                "usb0",
+                Phone {
+                    kind: PhoneKind::IPhone,
+                    name: Some("iPhone de Alexandre".into()),
+                },
+            )]),
+            ..Default::default()
+        };
+        backend_with(&bus, host, None, Some("iPhone de Alexandre"))
+            .start()
+            .unwrap();
     }
 
     #[test]
