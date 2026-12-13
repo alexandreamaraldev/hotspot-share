@@ -1,6 +1,6 @@
 [project]
 name = "hotspot-share"
-version = "0.2.3"
+version = "0.3.0"
 description = "Cross-platform CLI for sharing an internet connection through a Wi-Fi hotspot."
 readme = "README.md"
 requires-python = ">=3.11"
