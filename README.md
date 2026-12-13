@@ -1,8 +1,26 @@
 # hotspot-share
 
-Share this computer's internet connection through a Wi-Fi hotspot—for example,
-an iPhone connected over USB. Works on Windows (Mobile Hotspot) and Linux
+Share this computer's internet connection through a Wi-Fi hotspot, from the
+command line. The connection you share can be anything the computer is online
+through: a cable, another Wi-Fi network, or **a phone plugged in over USB**
+(iPhone or Android). Works on Windows (Mobile Hotspot) and Linux
 (NetworkManager).
+
+```
+$ hotspot-share list
+Transmitters (Wi-Fi adapters, HOTSPOT_INTERFACE / --interface):
+ * Wi-Fi  Realtek 8852BE Wireless LAN WiFi 6 PCI-E NIC  [04204130-...]
+
+Sources (upstream connections, HOTSPOT_SOURCE / --source):
+ * Pedro's iPhone  via Ethernet [iPhone]  (connected)  [521b86ef-...]
+   Pixel 6  via Ethernet 2 [Android]  (connected)  [7c1f02aa-...]
+
+$ hotspot-share start
+State: ON
+SSID: alexandre
+Transmitter: Wi-Fi
+Connected clients: 0 / 8
+```
 
 No external commands are spawned: Windows uses WinRT
 (`Windows.Networking.NetworkOperators`) and the IP Helper API (`iphlpapi`);
@@ -10,40 +28,43 @@ Linux talks to NetworkManager over the system D-Bus (via
 [jeepney](https://jeepney.readthedocs.io/)) and to `nl80211` over generic
 netlink to count clients.
 
-## Requirements
+## Quick start
 
-- Python 3.11+ and [uv](https://docs.astral.sh/uv/)
-- **Windows:** Mobile Hotspot support
+1. Get the program: download `hotspot-share.exe` from the
+   [releases](https://github.com/alexandreamaraldev/hotspot-share/releases)
+   (Windows), or clone the repository and use [uv](https://docs.astral.sh/uv/)
+   (`uv run hotspot-share ...`, Python 3.11+).
+2. Create a `.env` next to it (copy `.env.example`) with the hotspot name and a
+   password of at least 8 characters:
+
+   ```powershell
+   Copy-Item .env.example .env   # then edit HOTSPOT_SSID and HOTSPOT_PASSWORD
+   ```
+
+   `.env` is ignored by Git, so your password is never committed.
+3. `hotspot-share list` to see what can be shared, then `hotspot-share start`.
+
+### Requirements
+
+- **Windows:** Mobile Hotspot support (Windows 10 or later).
 - **Linux:** NetworkManager running, and a Wi-Fi adapter that supports AP mode
   (`iw list` shows `AP` under “Supported interface modes”). Your user needs
   NetworkManager permission to add connections (polkit; the default for
   local desktop sessions).
 
-## Setup
-
-```powershell
-Copy-Item .env.example .env
-# Edit .env, then:
-uv run hotspot-share start
-```
-
-`.env` is ignored by Git, so your hotspot password is never committed.
-
 ## Commands
 
-```bash
-uv run hotspot-share list     # Wi-Fi adapters (transmitters) and connections (sources)
-uv run hotspot-share start
-uv run hotspot-share stop
-uv run hotspot-share status   # default command
-uv run hotspot-share driver   # is the iPhone USB driver installed?
-uv run hotspot-share driver --install   # Windows: download it from Apple and install
-uv run hotspot-share --version
-uv run hotspot-share --help
-```
+| Command | What it does |
+| --- | --- |
+| `list` | Wi-Fi adapters (transmitters) and connections (sources) |
+| `start` | Turn the hotspot on |
+| `stop` | Turn it off |
+| `status` | State, SSID, transmitter and connected clients (default command) |
+| `driver` | Is what a phone needs to tether over USB present? (iPhone and Android) |
+| `driver --install` | Windows: download and install Apple's iPhone driver (`--force` reinstalls) |
 
-`list`, `status`, `stop`, and `driver` work without a `.env` file. Only `start` requires
-`HOTSPOT_SSID` and `HOTSPOT_PASSWORD`.
+Also `--version` and `--help`. `list`, `status`, `stop` and `driver` work
+without a `.env`; only `start` needs `HOTSPOT_SSID` and `HOTSPOT_PASSWORD`.
 
 ## Choosing the transmitter and the source
 
@@ -52,18 +73,19 @@ uv run hotspot-share --help
 | Transmitter | Wi-Fi adapter that broadcasts the hotspot | `HOTSPOT_INTERFACE` | `-i`, `--interface` | first Wi-Fi adapter |
 | Source (receiver) | Connection whose internet is shared | `HOTSPOT_SOURCE` | `-s`, `--source` | current internet connection |
 
-Run `uv run hotspot-share list` to see the candidates; the default ones are
-marked with `*`. Names are case-insensitive. Flags override `.env`:
+The default candidates are marked with `*` in `list`. Names are
+case-insensitive, and flags override `.env`:
 
 ```bash
-uv run hotspot-share start --source "Ethernet 3" --interface "Wi-Fi 2"
+hotspot-share start --source "Ethernet 3" --interface "Wi-Fi 2"
 ```
 
 If a name doesn't match exactly one candidate, the error lists the available ones.
 
 **Windows:** a transmitter matches the adapter name (`Wi-Fi 2`), its
-description or its GUID; a source matches the connection profile name, the
-adapter name or its GUID. The source must have internet access.
+description or its GUID. A source matches the connection profile name, the
+adapter name, its GUID or, for a phone, the phone's name (see below). The
+source must have internet access.
 
 **Linux:** the transmitter is the device name (`wlan1`). NetworkManager's
 shared mode NATs through the default route, so the source must be the primary
@@ -72,63 +94,111 @@ share another connection, give it a lower `ipv4.route-metric`. Starting the
 hotspot recreates the dedicated `hotspot-share` NetworkManager profile so
 changes to its SSID and password take effect.
 
-## iPhone over USB
+## Sharing a phone's connection over USB
 
-To share an iPhone's connection over USB, turn on **Personal Hotspot** on the
-iPhone, plug it in and tap **Trust**. It then appears as a source in `list`.
-Windows names that connection `Ethernet` (or `Ethernet 2`, ...), so `list` shows
-the name you gave the phone instead, with the adapter after `via` and `[iPhone]`
-marking Apple's adapter:
+Plug the phone in, turn its tethering on, and it appears in `list` as a source.
+Windows calls that connection `Ethernet`, `Ethernet 2`, ... whatever the phone,
+so `list` recognizes the phone from its driver and shows what it can:
 
 ```
-* Pedro's iPhone  via Ethernet [iPhone]  (connected)  [521b86ef-...]
+* Pedro's iPhone  via Ethernet [iPhone]  (connected)
+  Pixel 6  via Ethernet 2 [Android]  (connected)
 ```
 
-The name is read from the phone through Apple's background service
-(`127.0.0.1:27015`) and matched to the adapter by USB serial number, so it also
-works with several phones plugged in. If the service is not running, or the
-serial cannot be matched, the line keeps the Windows name. `--source` accepts the
-phone's name, the connection name (`Ethernet`), the adapter name or its GUID. A
-phone's Wi-Fi hotspot profile usually has the same name as the phone; the USB
-connection wins.
+The first column is the phone's name, `via` is the adapter, and `[iPhone]` /
+`[Android]` says what kind of phone it is. If the name cannot be read, the
+connection's own name is shown instead. `--source` accepts the phone's name:
+a phone's Wi-Fi hotspot profile is usually named after the phone too, and the
+USB connection wins when both exist.
 
-**Windows** needs Apple's driver (*Apple Mobile Device Support*, the
-"Apple Mobile Device Ethernet" adapter). Without it the iPhone shows up only as
-a camera and no source appears. `hotspot-share driver` reports whether it is
-installed; `hotspot-share driver --install` installs it:
+### iPhone
 
-1. downloads `AppleMobileDeviceSupport64.msi` **directly from Apple's CDN**
-   (`swcdn.apple.com`). The installer is never redistributed by this project;
-2. rejects it unless it matches the SHA-256 pinned in
-   `platforms/windows/iphone.py` **and** carries a valid Authenticode
-   signature from *Apple Inc.* (`WinVerifyTrust`); the file is kept locked
-   against writes from verification until the install finishes;
-3. runs `msiexec` through a UAC prompt with `INSTALL_DRIVERS=1 ADDLOCAL=ALL`;
-   approve it to continue. Apple's package skips its drivers on Windows 10+
-   unless `INSTALL_DRIVERS` is set, so a plain install (or one done by iTunes)
-   can leave the product registered without the Ethernet driver; `driver`
-   detects that case and `driver --install` adds the missing drivers.
+Turn on **Personal Hotspot**, plug the iPhone in and tap **Trust**.
 
-`driver` counts the driver as installed when the product is registered **and**
-its USB and Ethernet packages (`appleusb`, `netaapl64`) are staged in the
-Windows driver store, so it also recognizes newer Apple Mobile Device Support
-builds (20.x) installed by Apple's own installer or iTunes, which no longer have
-the `MobileDrivers` feature. Windows Installer will not downgrade such a build:
-`driver --install --force` then reports it instead of failing with an opaque
-code.
+- **Name:** the name you gave the phone, read from the phone through Apple's
+  background service (`127.0.0.1:27015`) and matched to its adapter by USB
+  serial number, so it also works with several iPhones plugged in. Nothing is
+  guessed: if a serial cannot be matched among several phones, the connection
+  keeps its Windows name. On Linux the label is shown but not the name.
+- **Windows needs Apple's driver** (*Apple Mobile Device Support*, which creates
+  the "Apple Mobile Device Ethernet" adapter). Without it the iPhone shows up
+  only as a camera and no source appears. `hotspot-share driver` tells whether
+  it is installed; `hotspot-share driver --install` installs it:
 
-Already installed? It does nothing unless you pass `--force`. Apple's license
-terms apply to the installed software. Only x64 Windows is supported; on ARM64
-install the *Apple Devices* app from the Microsoft Store instead.
+  1. downloads `AppleMobileDeviceSupport64.msi` **directly from Apple's CDN**
+     (`swcdn.apple.com`). The installer is never redistributed by this project;
+  2. rejects it unless it matches the SHA-256 pinned in
+     `platforms/windows/iphone.py` **and** carries a valid Authenticode
+     signature from *Apple Inc.*; the file is kept locked against writes from
+     verification until the install finishes;
+  3. runs `msiexec` through a UAC prompt with `INSTALL_DRIVERS=1 ADDLOCAL=ALL`;
+     approve it to continue. Apple's package skips its drivers on Windows 10+
+     unless `INSTALL_DRIVERS` is set, so a plain install (or one done by
+     iTunes) can leave the product registered without the Ethernet driver.
 
-**Linux** downloads nothing: the `ipheth` kernel module and `usbmuxd` from your
-distribution are enough. `hotspot-share driver` reports which one is missing.
+  The driver counts as installed when the product is registered **and** its USB
+  and Ethernet packages (`appleusb`, `netaapl64`) are staged in the Windows
+  driver store, which also recognizes newer builds (20.x) installed by Apple's
+  own installer or iTunes. Windows Installer will not downgrade such a build:
+  `driver --install --force` then says so. Already installed? Nothing happens
+  unless you pass `--force`. Apple's license terms apply to the installed
+  software. Only x64 Windows is supported; on ARM64 install the *Apple Devices*
+  app from the Microsoft Store instead.
+- **Linux** downloads nothing: the `ipheth` kernel module and `usbmuxd` from
+  your distribution are enough. `driver` reports which one is missing.
+
+### Android
+
+Turn on **USB tethering** (usually *Settings > Network & internet > Hotspot &
+tethering*) after plugging the phone in. USB tethering is RNDIS, and no download
+is needed: Windows ships the driver (`netrndis.inf`) and Linux the `rndis_host`
+module.
+
+- **Name:** the product name the phone reports over USB (`Pixel 6`, ...). Some
+  makers report something generic such as `SAMSUNG_Android`; the kind label
+  `[Android]` is shown either way.
+- `hotspot-share driver` shows the driver status and the phones connected, or
+  how to connect one:
+
+  ```
+  Android USB driver (RNDIS, built into Windows): installed - Pixel 6 connected as Ethernet 2
+  ```
+
+Android phones are recognized by their RNDIS adapter. A phone that offers
+tethering in another mode (NCM, ECM) still works as a source, it just isn't
+labelled.
+
+## Troubleshooting
+
+| Message or symptom | Likely cause |
+| --- | --- |
+| `No internet connection found to share` | Nothing is online, or the phone's tethering is off. Turn on Personal Hotspot (iPhone) or USB tethering (Android), then `list`. |
+| iPhone is not in `list` | Not trusted, the cable only charges, or Apple's driver is missing: `hotspot-share driver`. |
+| Android is not in `list` | USB tethering is off (it turns itself off when the cable is unplugged), or the cable only charges. |
+| `Source '...' has no internet access` | The chosen connection is up but offline. |
+| `Mobile Hotspot is unavailable for ...` | Windows refuses to tether that connection (some carrier-managed connections). |
+| `... is not the default route` (Linux) | NetworkManager shares through the default route; see the Linux note above. |
 
 ## Development
 
 ```bash
 uv sync
 uv run pytest
+```
+
+Everything that talks to the operating system is faked in the tests (WinRT,
+NetworkManager, the Windows registry, `cfgmgr32`, Apple's `usbmuxd`, sysfs), so
+they run anywhere; the few tests that call real Windows APIs are skipped on
+other systems. Android is covered with real adapter descriptions and USB IDs
+rather than a phone.
+
+```
+src/hotspot_share/
+  cli.py, backends.py, models.py   command line, the backend contract, shared data
+  phones.py, usbmux.py             what is a phone; reading an iPhone's name
+  platforms/windows/               backend, network (iphlpapi), pnp (registry, cfgmgr32),
+                                   phones, iphone (driver installer), authenticode, elevation
+  platforms/linux/                 backend, networkmanager (D-Bus), nl80211, kernel, phones, iphone
 ```
 
 After changing dependencies, refresh the pinned export (CI checks it):
@@ -147,7 +217,7 @@ uv export -o requirements.txt
    `src/hotspot_share/platforms/windows/iphone.py` from the
    `Apple.AppleMobileDeviceSupport` winget manifest
    (`winget show Apple.AppleMobileDeviceSupport`).
-3. Commit, then tag with the same version: `git tag v0.2.0 && git push --tags`.
+3. Commit, then tag with the same version: `git tag v0.3.0 && git push --tags`.
 
 The release workflow runs the tests, refuses tags that don't match the
 `pyproject.toml` version, builds `hotspot-share.exe`, smoke-tests it, and
