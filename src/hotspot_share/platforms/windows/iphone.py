@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import os
 import platform
 import shutil
 import tempfile
@@ -34,10 +35,15 @@ DRIVER_URL = (
 DRIVER_SHA256 = "b60533fb54e7bd81ffc52d99678a9cce04e58cb54a76281bd7b1309f20d360e9"
 # Stable across versions, unlike the ProductCode.
 UPGRADE_CODE = "{5CF0656E-F3B8-11DB-BA81-804E56D89593}"
-# Feature holding usbaapl64/netaapl64. Its Condition table entry disables it on
-# Windows 10+ unless INSTALL_DRIVERS is set, so a plain install registers the
-# product *without* the tethering driver.
+# 19.x: the feature holding usbaapl64/netaapl64. Its Condition table entry
+# disables it on Windows 10+ unless INSTALL_DRIVERS is set, so a plain install
+# registers the product *without* the tethering driver. 20.x dropped the feature
+# (the drivers ship in the main one), so the feature alone cannot tell.
 DRIVER_FEATURE = "MobileDrivers"
+# What actually matters is that both packages are staged in the driver store:
+# the USB device (appleusb) and the "Apple Mobile Device Ethernet" adapter
+# (netaapl64). This holds across versions and however the product was installed.
+DRIVER_STORE_PACKAGES = ("appleusb.inf_*", "netaapl64.inf_*")
 MSIEXEC_PROPERTIES = "INSTALL_DRIVERS=1 ADDLOCAL=ALL"
 INSTALLSTATE_LOCAL = 3
 EXPECTED_SIGNER = "Apple Inc."
@@ -52,6 +58,7 @@ ERROR_MORE_DATA = 234
 ERROR_CANCELLED = 1223
 ERROR_INSTALL_USEREXIT = 1602
 ERROR_INSTALL_ALREADY_RUNNING = 1618
+ERROR_PRODUCT_VERSION = 1638  # another version of the product is installed (newer)
 ERROR_SUCCESS_REBOOT_INITIATED = 1641
 ERROR_SUCCESS_REBOOT_REQUIRED = 3010
 
@@ -104,9 +111,25 @@ def product_version(product_code: str) -> str | None:
     return buffer.value if result == ERROR_SUCCESS else None
 
 
-def drivers_installed(product_code: str) -> bool:
-    """Whether the ``MobileDrivers`` feature is installed locally for ``product_code``."""
-    return _msi().MsiQueryFeatureStateW(product_code, DRIVER_FEATURE) == INSTALLSTATE_LOCAL
+def driver_store() -> Path:
+    return Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "DriverStore" / "FileRepository"
+
+
+def drivers_staged(store: Path | None = None) -> bool:
+    """Whether the USB and Ethernet driver packages are in the Windows driver store."""
+    store = store or driver_store()
+    return all(next(store.glob(package), None) is not None for package in DRIVER_STORE_PACKAGES)
+
+
+def drivers_installed(product_code: str, *, staged: Callable[[], bool] = drivers_staged) -> bool:
+    """Whether the tethering drivers came with ``product_code``.
+
+    True when the 19.x ``MobileDrivers`` feature is installed locally, or when
+    the driver packages are staged (20.x has no such feature).
+    """
+    if _msi().MsiQueryFeatureStateW(product_code, DRIVER_FEATURE) == INSTALLSTATE_LOCAL:
+        return True
+    return staged()
 
 
 def installed_version(
@@ -117,8 +140,8 @@ def installed_version(
 ) -> str | None:
     """Version of Apple Mobile Device Support *with its drivers*, ``None`` otherwise.
 
-    The product alone is not enough: without the ``MobileDrivers`` feature no
-    "Apple Mobile Device Ethernet" adapter can appear.
+    The product alone is not enough: without the drivers no "Apple Mobile Device
+    Ethernet" adapter can appear.
     """
     for product in related():
         if has_drivers(product):
@@ -390,6 +413,12 @@ def interpret_exit_code(code: int) -> str | None:
         raise HotspotError("Installation cancelled.")
     if code == ERROR_INSTALL_ALREADY_RUNNING:
         raise HotspotError("Another installation is in progress; try again when it finishes.")
+    if code == ERROR_PRODUCT_VERSION:
+        raise HotspotError(
+            f"A newer {DRIVER_NAME} than {DRIVER_VERSION} is already installed and Windows "
+            "Installer will not downgrade it. Repair it from Apps > Installed apps, or "
+            "uninstall it and run this again."
+        )
     raise HotspotError(f"msiexec failed with exit code {code}.")
 
 

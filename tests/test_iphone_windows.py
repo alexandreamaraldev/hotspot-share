@@ -190,6 +190,7 @@ def test_file_swapped_after_download_never_runs() -> None:
         (1223, HotspotError("cancelled")),
         (1602, HotspotError("cancelled")),
         (1618, HotspotError("Another installation")),
+        (1638, HotspotError("newer Apple Mobile Device Support")),
         (1603, HotspotError("exit code 1603")),
     ],
 )
@@ -214,6 +215,28 @@ def test_installed_version_requires_the_driver_feature() -> None:
     assert version(version=lambda code: None) == "unknown"
     # product registered but MobileDrivers skipped (the default on Windows 10+)
     assert version(has_drivers=lambda code: False) is None
+
+
+def staged_store(tmp_path: Path, *packages: str) -> Path:
+    for package in packages:
+        (tmp_path / package).mkdir()
+    return tmp_path
+
+
+def test_drivers_staged_needs_both_packages(tmp_path: Path) -> None:
+    assert not ip.drivers_staged(tmp_path)
+    store = staged_store(tmp_path, "netaapl64.inf_amd64_56f23639c9617984")
+    assert not ip.drivers_staged(store)  # Ethernet without the USB driver
+    staged_store(tmp_path, "appleusb.inf_amd64_3866887075459a3d")
+    assert ip.drivers_staged(store)
+
+
+def test_drivers_installed_without_the_feature_uses_the_driver_store() -> None:
+    # 20.x has no MobileDrivers feature (state -1), 19.x without INSTALL_DRIVERS has it
+    # skipped; only the staged packages tell them apart.
+    unknown_product = "{00000000-0000-0000-0000-000000000000}"
+    assert ip.drivers_installed(unknown_product, staged=lambda: True)
+    assert not ip.drivers_installed(unknown_product, staged=lambda: False)
 
 
 def test_msiexec_forces_the_driver_feature() -> None:

@@ -94,6 +94,14 @@ installed; `hotspot-share driver --install` installs it:
    can leave the product registered without the Ethernet driver; `driver`
    detects that case and `driver --install` adds the missing drivers.
 
+`driver` counts the driver as installed when the product is registered **and**
+its USB and Ethernet packages (`appleusb`, `netaapl64`) are staged in the
+Windows driver store, so it also recognizes newer Apple Mobile Device Support
+builds (20.x) installed by Apple's own installer or iTunes, which no longer have
+the `MobileDrivers` feature. Windows Installer will not downgrade such a build:
+`driver --install --force` then reports it instead of failing with an opaque
+code.
+
 Already installed? It does nothing unless you pass `--force`. Apple's license
 terms apply to the installed software. Only x64 Windows is supported; on ARM64
 install the *Apple Devices* app from the Microsoft Store instead.
