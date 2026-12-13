@@ -1,4 +1,3 @@
-
 name: Release
 
 on:
@@ -8,62 +7,114 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to release'
-        required: true
-        default: 'v0.1.0'
+        description: 'Tag to release (default: v<version in pyproject.toml>)'
+        required: false
         type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  test:
+    name: Test
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: Build Windows executable
+    needs: test
     runs-on: windows-latest
+    timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v6
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: astral-sh/setup-uv@v10
         with:
           python-version: '3.11'
+
+      - name: Check tag matches pyproject.toml version
+        id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          version="$(uv version --short)"
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="${INPUT_TAG:-v$version}"
+          fi
+          if [ "$tag" != "v$version" ]; then
+            echo "::error file=pyproject.toml::Tag $tag does not match project version $version. Bump [project].version and run: uv lock && uv export -o requirements.txt"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies
         run: uv sync --locked
 
       - name: Build executable
-        run: uv run pyinstaller --clean --noconfirm --onefile --icon NONE --name hotspot-share src/hotspot.py
+        run: uv run pyinstaller --clean --noconfirm --onefile --icon NONE --copy-metadata hotspot-share --name hotspot-share src/hotspot.py
+
+      - name: Smoke test executable
+        env:
+          EXPECTED: hotspot-share ${{ steps.version.outputs.version }}
+        run: |
+          actual="$(./dist/hotspot-share.exe --version)"
+          echo "$actual"
+          [ "$actual" = "$EXPECTED" ] || { echo "::error::expected '$EXPECTED', got '$actual'"; exit 1; }
+          ./dist/hotspot-share.exe --help
+
+      - name: Checksum
+        working-directory: dist
+        run: sha256sum hotspot-share.exe > hotspot-share.exe.sha256
 
       - name: Upload executable
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: hotspot-share-windows
-          path: dist/hotspot-share.exe
+          path: |
+            dist/hotspot-share.exe
+            dist/hotspot-share.exe.sha256
+          if-no-files-found: error
 
   release:
     name: Create GitHub Release
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
 
     steps:
       - name: Download executable
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: hotspot-share-windows
           path: dist/
 
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          name: hotspot-share ${{ inputs.tag || github.ref_name }}
+          tag_name: ${{ needs.build.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: hotspot-share ${{ needs.build.outputs.tag }}
           generate_release_notes: true
           make_latest: true
-          files: dist/hotspot-share.exe
+          fail_on_unmatched_files: true
+          files: |
+            dist/hotspot-share.exe
+            dist/hotspot-share.exe.sha256

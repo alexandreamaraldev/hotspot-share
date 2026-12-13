@@ -1,11 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import copy_metadata
 
 
 a = Analysis(
     ['../src/hotspot.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    # --version reads the version from the distribution metadata.
+    datas=copy_metadata('hotspot-share'),
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
