@@ -83,15 +83,15 @@ def test_reads_the_name_the_owner_gave_the_phone(daemon) -> None:
 
 
 def test_name_is_stripped_of_control_characters(daemon) -> None:
-    address = daemon([usb(1)], {1: "\x1b[31mPedro\x07's\niPhone"})
-    assert [d.name for d in usbmux.connected_devices(address, timeout=2)] == ["[31mPedro'siPhone"]
+    address = daemon([usb(1)], {1: "\x1b[31mAlice\x07's\niPhone"})
+    assert [d.name for d in usbmux.connected_devices(address, timeout=2)] == ["[31mAlice'siPhone"]
 
 
 def test_each_phone_keeps_its_own_name(daemon) -> None:
-    address = daemon([usb(1, "AAAA-1111"), usb(2, "BBBB-2222")], {1: "Pedro", 2: "Ana"})
+    address = daemon([usb(1, "AAAA-1111"), usb(2, "BBBB-2222")], {1: "Alice", 2: "Bob"})
     assert usbmux.connected_devices(address, timeout=2) == [
-        usbmux.Device("AAAA1111", "Pedro"),
-        usbmux.Device("BBBB2222", "Ana"),
+        usbmux.Device("AAAA1111", "Alice"),
+        usbmux.Device("BBBB2222", "Bob"),
     ]
 
 

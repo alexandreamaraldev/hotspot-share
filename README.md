@@ -12,7 +12,7 @@ Transmitters (Wi-Fi adapters, HOTSPOT_INTERFACE / --interface):
  * Wi-Fi  Realtek 8852BE Wireless LAN WiFi 6 PCI-E NIC  [04204130-...]
 
 Sources (upstream connections, HOTSPOT_SOURCE / --source):
- * Pedro's iPhone  via Ethernet [iPhone]  (connected)  [521b86ef-...]
+ * My iPhone  via Ethernet [iPhone]  (connected)  [521b86ef-...]
    Pixel 6  via Ethernet 2 [Android]  (connected)  [7c1f02aa-...]
 
 $ hotspot-share start
@@ -101,7 +101,7 @@ Windows calls that connection `Ethernet`, `Ethernet 2`, ... whatever the phone,
 so `list` recognizes the phone from its driver and shows what it can:
 
 ```
-* Pedro's iPhone  via Ethernet [iPhone]  (connected)
+* My iPhone  via Ethernet [iPhone]  (connected)
   Pixel 6  via Ethernet 2 [Android]  (connected)
 ```
 

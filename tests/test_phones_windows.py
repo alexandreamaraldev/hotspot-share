@@ -54,11 +54,11 @@ ADAPTERS = {
 
 
 def test_identify_names_each_phone() -> None:
-    with patch.object(phones.usbmux, "connected_devices", return_value=[usbmux.Device("ABC", "Pedro's iPhone")]), \
+    with patch.object(phones.usbmux, "connected_devices", return_value=[usbmux.Device("ABC", "Alice's iPhone")]), \
          patch.object(phones.pnp, "apple_usb_serial", return_value="ABC"), \
          patch.object(phones.pnp, "usb_product", return_value="Pixel 6"):
         found = phones.identify(ADAPTERS)
-    assert found == {APPLE: Phone(IPHONE, "Pedro's iPhone"), PIXEL: Phone(ANDROID, "Pixel 6")}
+    assert found == {APPLE: Phone(IPHONE, "Alice's iPhone"), PIXEL: Phone(ANDROID, "Pixel 6")}
 
 
 def test_identify_does_not_ask_usbmuxd_without_an_iphone() -> None:

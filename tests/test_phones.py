@@ -2,7 +2,7 @@ from hotspot_share.phones import MAX_NAME, clean_name
 
 
 def test_clean_name_drops_control_characters() -> None:
-    assert clean_name("\x1b[31mPedro\x07's\niPhone") == "[31mPedro'siPhone"
+    assert clean_name("\x1b[31mAlice\x07's\niPhone") == "[31mAlice'siPhone"
 
 
 def test_clean_name_caps_the_length_and_rejects_blanks() -> None:

@@ -25,7 +25,7 @@ class FakeBackend:
     def list_sources(self):
         self.calls.append("list_sources")
         return [
-            Source("Ethernet 3", "Ethernet 3", "guid-2", connected=True, primary=True, phone=Phone(IPHONE, "Pedro")),
+            Source("Ethernet 3", "Ethernet 3", "guid-2", connected=True, primary=True, phone=Phone(IPHONE, "Alice")),
             Source("Ethernet 5", "Ethernet 5", "guid-3", connected=True, phone=Phone(ANDROID, "Pixel 6")),
             Source("Ethernet 6", "Ethernet 6", "guid-4", connected=True, phone=Phone(ANDROID)),
             Source("Home", "Wi-Fi", "guid-1", connected=False),
@@ -73,7 +73,7 @@ def test_list_does_not_require_credentials(capsys) -> None:
 
     load.assert_called_once_with(require_credentials=False, overrides={"interface": None, "source": None})
     assert "* Wi-Fi  Intel  [guid-1]" in out
-    assert "* Pedro  via Ethernet 3 [iPhone]  (connected)" in out
+    assert "* Alice  via Ethernet 3 [iPhone]  (connected)" in out
     assert "   Pixel 6  via Ethernet 5 [Android]  (connected)" in out
     assert "   Ethernet 6  via Ethernet 6 [Android]  (connected)" in out  # no name: the connection's own
     assert "   Home  via Wi-Fi  (disconnected)" in out
