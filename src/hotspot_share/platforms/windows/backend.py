@@ -20,10 +20,9 @@ from winrt.windows.networking.networkoperators import (
 
 from ...config import HotspotSettings
 from ...errors import HotspotError
-from ... import usbmux
 from ...models import DriverStatus, HotspotStatus, Source, Transmitter
 from ...selection import find_one, fold, normalize_guid
-from . import iphone, network, pnp
+from . import iphone, network, phones
 
 
 @dataclass(frozen=True)
@@ -57,10 +56,13 @@ class WindowsHotspotBackend:
     def status(self) -> HotspotStatus:
         return asyncio.run(self._status())
 
-    def driver_status(self) -> DriverStatus:
+    def driver_statuses(self) -> list[DriverStatus]:
         version = _driver_version()
         hints = () if version else ("Run: hotspot-share driver --install",)
-        return DriverStatus(version is not None, iphone.DRIVER_NAME, version, hints)
+        return [
+            DriverStatus(version is not None, iphone.DRIVER_NAME, version, hints),
+            phones.android_status(self._adapter_names()),
+        ]
 
     def install_driver(self, *, force: bool, progress: Callable[[str], None]) -> str | None:
         try:
@@ -96,7 +98,7 @@ class WindowsHotspotBackend:
         internet = NetworkInformation.get_internet_connection_profile()
         primary = _profile_key(internet) if internet is not None else None
 
-        phones = _phone_names(names)
+        usb_phones = phones.identify(names)
 
         candidates = []
         for profile in NetworkInformation.get_connection_profiles():
@@ -112,8 +114,7 @@ class WindowsHotspotBackend:
                 connected=profile.get_network_connectivity_level()
                 == NetworkConnectivityLevel.INTERNET_ACCESS,
                 primary=key == primary,
-                device=iphone.device_label(info.description) if info else None,
-                device_name=phones.get(guid),
+                phone=usb_phones.get(guid),
             )
             candidates.append(_Candidate(model, profile))
         return candidates
@@ -131,7 +132,7 @@ class WindowsHotspotBackend:
         candidates = self._sources()
         if self.settings.source:
             try:
-                selected = _select_by_device_name(candidates, self.settings.source) or find_one(
+                selected = _select_by_phone_name(candidates, self.settings.source) or find_one(
                     candidates,
                     self.settings.source,
                     kind="Source",
@@ -150,7 +151,9 @@ class WindowsHotspotBackend:
         if selected is None and not strict and candidates:
             selected = candidates[0]
         if selected is None:
-            hint = "" if _driver_version() else " iPhone over USB? Run: hotspot-share driver --install"
+            hint = " Phone over USB? Turn on USB tethering (Android) or Personal Hotspot (iPhone)."
+            if not _driver_version():
+                hint += " iPhone driver missing: run hotspot-share driver --install."
             raise HotspotError(f"No internet connection found to share. Pass --source.{hint}")
         return selected
 
@@ -229,7 +232,7 @@ def _driver_version() -> str | None:
         raise HotspotError(f"Cannot query Windows Installer: {error}") from error
 
 
-def _select_by_device_name(candidates: list[_Candidate], query: str) -> _Candidate | None:
+def _select_by_phone_name(candidates: list[_Candidate], query: str) -> _Candidate | None:
     """The phone called ``query``, preferred over a Wi-Fi profile that shares its name.
 
     A phone's Personal Hotspot is named after the phone, so the saved Wi-Fi profile
@@ -237,36 +240,12 @@ def _select_by_device_name(candidates: list[_Candidate], query: str) -> _Candida
     the USB one, so that is the one asked for.
     """
     wanted = fold(query)
-    matches = [c for c in candidates if c.model.device_name and fold(c.model.device_name) == wanted]
+    matches = [c for c in candidates if c.model.phone and c.model.phone.name and fold(c.model.phone.name) == wanted]
     if len(matches) > 1:
         raise HotspotError(
-            f"Source {query!r} is ambiguous: " + ", ".join(f"{c.model.device_name} ({c.model.adapter})" for c in matches)
+            f"Source {query!r} is ambiguous: " + ", ".join(f"{c.model.phone.name} ({c.model.adapter})" for c in matches)
         )
     return matches[0] if matches else None
-
-
-def _phone_names(adapters: dict[str, network.AdapterInfo]) -> dict[str, str]:
-    """Name of the iPhone behind each Apple adapter, by adapter GUID.
-
-    The adapter and the phone share the USB serial: Windows has it in the parent
-    device of the adapter, usbmuxd reports it for every phone. A lone phone with
-    a lone adapter is paired even when the serial cannot be read.
-    """
-    apple = {guid: info for guid, info in adapters.items() if iphone.device_label(info.description)}
-    if not apple:
-        return {}
-    devices = usbmux.connected_devices()
-    by_serial = {device.serial: device.name for device in devices}
-
-    names = {}
-    for guid, info in apple.items():
-        serial = pnp.apple_usb_serial(info.id)
-        name = by_serial.get(usbmux.normalize_serial(serial)) if serial else None
-        if name:
-            names[guid] = name
-    if not names and len(apple) == 1 and len(devices) == 1:
-        names[next(iter(apple))] = devices[0].name
-    return names
 
 
 def _profile_key(profile) -> tuple[str, str] | None:

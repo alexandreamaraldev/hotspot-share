@@ -30,12 +30,12 @@ class HotspotBackend(Protocol):
 
     def status(self) -> HotspotStatus: ...
 
-    def driver_status(self) -> DriverStatus:
-        """Report whether the iPhone USB tethering driver stack is present."""
+    def driver_statuses(self) -> list[DriverStatus]:
+        """Report, per kind of phone, whether what it needs to tether over USB is present."""
         ...
 
     def install_driver(self, *, force: bool, progress: Callable[[str], None]) -> str | None:
-        """Install the driver where the OS needs one; return an optional note."""
+        """Install the iPhone driver where the OS needs one; return an optional note."""
         ...
 
 

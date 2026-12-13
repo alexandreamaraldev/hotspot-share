@@ -15,6 +15,14 @@ class Transmitter:
 
 
 @dataclass(frozen=True)
+class Phone:
+    """A phone tethering over USB: what it is and, when it can be read, what its owner called it."""
+
+    kind: str  # IPHONE or ANDROID
+    name: str | None = None
+
+
+@dataclass(frozen=True)
 class Source:
     """An upstream connection whose internet access can be shared (the receiver)."""
 
@@ -23,8 +31,7 @@ class Source:
     id: str
     connected: bool
     primary: bool = False
-    device: str | None = None  # e.g. "iPhone", when the adapter is a known tethering device
-    device_name: str | None = None  # the name the owner gave that device, when it can be read
+    phone: Phone | None = None  # set when the connection is a phone plugged in over USB
 
 
 @dataclass(frozen=True)
@@ -38,9 +45,11 @@ class HotspotStatus:
 
 @dataclass(frozen=True)
 class DriverStatus:
-    """Whether the iPhone USB tethering driver stack is present."""
+    """Whether what a phone needs to tether over USB is present (``device`` says which phone)."""
 
     installed: bool
     name: str
     version: str | None = None
     hints: tuple[str, ...] = ()
+    device: str = "iPhone"
+    detail: str | None = None  # e.g. the phones currently connected

@@ -120,6 +120,3 @@ def test_no_daemon_means_no_names() -> None:
     assert usbmux.connected_devices(address, timeout=0.5) == []
 
 
-def test_clean_caps_the_length() -> None:
-    assert len(usbmux.clean("a" * 500)) == usbmux.MAX_NAME
-    assert usbmux.clean("   ") is None

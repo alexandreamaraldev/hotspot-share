@@ -8,7 +8,8 @@ from hotspot_share import __version__, cli
 from hotspot_share.backends import get_backend
 from hotspot_share.config import HotspotSettings
 from hotspot_share.errors import HotspotError
-from hotspot_share.models import DriverStatus, HotspotStatus, Source, Transmitter
+from hotspot_share.models import DriverStatus, HotspotStatus, Phone, Source, Transmitter
+from hotspot_share.phones import ANDROID, IPHONE
 
 
 class FakeBackend:
@@ -24,7 +25,9 @@ class FakeBackend:
     def list_sources(self):
         self.calls.append("list_sources")
         return [
-            Source("Ethernet 3", "Ethernet 3", "guid-2", connected=True, primary=True, device="iPhone", device_name="Pedro"),
+            Source("Ethernet 3", "Ethernet 3", "guid-2", connected=True, primary=True, phone=Phone(IPHONE, "Pedro")),
+            Source("Ethernet 5", "Ethernet 5", "guid-3", connected=True, phone=Phone(ANDROID, "Pixel 6")),
+            Source("Ethernet 6", "Ethernet 6", "guid-4", connected=True, phone=Phone(ANDROID)),
             Source("Home", "Wi-Fi", "guid-1", connected=False),
         ]
 
@@ -38,11 +41,12 @@ class FakeBackend:
         was_active, self.active = self.active, False
         return was_active
 
-    def driver_status(self) -> DriverStatus:
-        self.calls.append("driver_status")
+    def driver_statuses(self) -> list[DriverStatus]:
+        self.calls.append("driver_statuses")
+        android = DriverStatus(True, "RNDIS", device=ANDROID, detail="Pixel 6 connected as Ethernet 5")
         if self.driver_installed:
-            return DriverStatus(True, "AMDS", "19.4")
-        return DriverStatus(False, "AMDS", hints=("Run: hotspot-share driver --install",))
+            return [DriverStatus(True, "AMDS", "19.4"), android]
+        return [DriverStatus(False, "AMDS", hints=("Run: hotspot-share driver --install",)), android]
 
     def install_driver(self, *, force: bool, progress) -> str | None:
         self.calls.append(f"install_driver(force={force})")
@@ -70,6 +74,8 @@ def test_list_does_not_require_credentials(capsys) -> None:
     load.assert_called_once_with(require_credentials=False, overrides={"interface": None, "source": None})
     assert "* Wi-Fi  Intel  [guid-1]" in out
     assert "* Pedro  via Ethernet 3 [iPhone]  (connected)" in out
+    assert "   Pixel 6  via Ethernet 5 [Android]  (connected)" in out
+    assert "   Ethernet 6  via Ethernet 6 [Android]  (connected)" in out  # no name: the connection's own
     assert "   Home  via Wi-Fi  (disconnected)" in out
 
 
@@ -147,18 +153,23 @@ def test_driver_reports_status_without_credentials(capsys) -> None:
     backend = FakeBackend()
     load, out = invoke(["driver"], backend, capsys)
     load.assert_called_once_with(require_credentials=False, overrides={"interface": None, "source": None})
-    assert backend.calls == ["driver_status"]
-    assert out.splitlines() == ["iPhone USB driver (AMDS): not installed", "  Run: hotspot-share driver --install"]
+    assert backend.calls == ["driver_statuses"]
+    assert out.splitlines() == [
+        "iPhone USB driver (AMDS): not installed",
+        "  Run: hotspot-share driver --install",
+        "Android USB driver (RNDIS): installed - Pixel 6 connected as Ethernet 5",
+    ]
 
 
 def test_driver_install_streams_progress_then_reports(capsys) -> None:
     backend = FakeBackend()
     _, out = invoke(["driver", "--install", "--force"], backend, capsys)
-    assert backend.calls == ["install_driver(force=True)", "driver_status"]
+    assert backend.calls == ["install_driver(force=True)", "driver_statuses"]
     assert out.splitlines() == [
         "downloading",
         "Restart Windows to finish installing the driver.",
         "iPhone USB driver (AMDS): installed 19.4",
+        "Android USB driver (RNDIS): installed - Pixel 6 connected as Ethernet 5",
     ]
 
 

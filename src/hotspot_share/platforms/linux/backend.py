@@ -7,9 +7,9 @@ from collections.abc import Callable
 
 from ...config import HotspotSettings
 from ...errors import HotspotError
-from ...models import DriverStatus, HotspotStatus, Source, Transmitter
+from ...models import DriverStatus, HotspotStatus, Phone, Source, Transmitter
 from ...selection import find_one
-from . import iphone, nl80211
+from . import iphone, nl80211, phones
 from .networkmanager import (
     ACTIVE_STATE_ACTIVATED,
     ActiveConnection,
@@ -38,11 +38,13 @@ class LinuxHotspotBackend:
         manager: NetworkManager | None = None,
         *,
         station_count: Callable[[str], int] = nl80211.station_count,
+        identify_phone: Callable[[str], Phone | None] = phones.identify,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.settings = settings
         self._manager = manager
         self._station_count = station_count
+        self._identify_phone = identify_phone
         self._sleep = sleep
 
     @property
@@ -59,17 +61,22 @@ class LinuxHotspotBackend:
     def list_sources(self) -> list[Source]:
         interfaces = {device.path: device.interface for device in self.nm.devices()}
         primary = self.nm.primary_connection()
-        return [
-            Source(
-                name=active.id,
-                adapter=", ".join(interfaces.get(path, path) for path in active.devices) or "-",
-                id=active.uuid,
-                connected=active.state == ACTIVE_STATE_ACTIVATED,
-                primary=active.path == primary,
+        sources = []
+        for active in self.nm.active_connections():
+            if active.id == CONNECTION_NAME or active.type in IGNORED_SOURCE_TYPES:
+                continue
+            names = [interfaces.get(path, path) for path in active.devices]
+            sources.append(
+                Source(
+                    name=active.id,
+                    adapter=", ".join(names) or "-",
+                    id=active.uuid,
+                    connected=active.state == ACTIVE_STATE_ACTIVATED,
+                    primary=active.path == primary,
+                    phone=next((phone for name in names if (phone := self._identify_phone(name))), None),
+                )
             )
-            for active in self.nm.active_connections()
-            if active.id != CONNECTION_NAME and active.type not in IGNORED_SOURCE_TYPES
-        ]
+        return sources
 
     def start(self) -> bool:
         if self._active_hotspot() is not None:
@@ -118,11 +125,11 @@ class LinuxHotspotBackend:
             clients=clients,
         )
 
-    def driver_status(self) -> DriverStatus:
-        return iphone.status()
+    def driver_statuses(self) -> list[DriverStatus]:
+        return [iphone.status(), phones.android_status()]
 
     def install_driver(self, *, force: bool, progress: Callable[[str], None]) -> str | None:
-        status = self.driver_status()
+        status = iphone.status()
         if status.installed:
             return "Linux uses the in-kernel ipheth driver; nothing to download."
         raise HotspotError("Linux uses the in-kernel ipheth driver; nothing to download. " + " ".join(status.hints))

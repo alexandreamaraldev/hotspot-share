@@ -4,6 +4,8 @@ import pytest
 
 from hotspot_share.config import HotspotSettings
 from hotspot_share.errors import HotspotError
+from hotspot_share.models import Phone
+from hotspot_share.phones import ANDROID
 from hotspot_share.platforms.linux import networkmanager as nm
 from hotspot_share.platforms.linux.backend import CONNECTION_NAME, LinuxHotspotBackend
 
@@ -22,12 +24,13 @@ def bus() -> FakeNetworkManagerBus:
     return bus
 
 
-def backend(bus, sleeps=None, stations=lambda interface: 2, **settings) -> LinuxHotspotBackend:
+def backend(bus, sleeps=None, stations=lambda interface: 2, phones=None, **settings) -> LinuxHotspotBackend:
     settings = {"ssid": "Demo", "password": "password", **settings}
     return LinuxHotspotBackend(
         HotspotSettings(**settings),
         nm.NetworkManager(bus),
         station_count=stations,
+        identify_phone=(phones or {}).get,
         sleep=(sleeps.append if sleeps is not None else lambda _: None),
     )
 
@@ -45,6 +48,24 @@ def test_list_sources_marks_primary_and_skips_hotspot(bus) -> None:
     backend(bus).start()
     (source,) = backend(bus).list_sources()
     assert (source.name, source.adapter, source.connected, source.primary) == ("Wired", "eth0", True, True)
+    assert source.phone is None
+
+
+def test_list_sources_labels_phones_by_their_interface(bus) -> None:
+    usb0 = bus.add_device("usb0", ETHERNET_TYPE)
+    bus.activate(bus.add_connection(ethernet_settings("Pixel")), (usb0,))
+    phones = {"usb0": Phone(ANDROID, "Pixel 6")}
+    sources = {s.name: s.phone for s in backend(bus, phones=phones).list_sources()}
+    assert sources == {"Wired": None, "Pixel": Phone(ANDROID, "Pixel 6")}
+
+
+def test_driver_statuses_cover_iphone_and_android(bus, monkeypatch) -> None:
+    from hotspot_share.models import DriverStatus
+    from hotspot_share.platforms.linux import backend as linux
+
+    monkeypatch.setattr(linux.iphone, "status", lambda: DriverStatus(True, "ipheth"))
+    monkeypatch.setattr(linux.phones, "android_status", lambda: DriverStatus(True, "rndis_host", device=ANDROID))
+    assert [s.device for s in backend(bus).driver_statuses()] == ["iPhone", ANDROID]
 
 
 def test_start_uses_first_wifi_card_by_default(bus) -> None:

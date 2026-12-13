@@ -42,7 +42,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--install",
         action="store_true",
-        help="with 'driver': download Apple's iPhone USB driver from Apple and install it (Windows)",
+        help="with 'driver': download Apple's iPhone USB driver from Apple and install it (Windows; "
+        "Android needs no driver)",
     )
     parser.add_argument(
         "--force",
@@ -71,10 +72,10 @@ def format_sources(sources: Sequence[Source]) -> list[str]:
     for source in sources:
         marker = "*" if source.primary else " "
         state = "connected" if source.connected else "disconnected"
-        device = f" [{source.device}]" if source.device else ""
-        lines.append(
-            f" {marker} {source.device_name or source.name}  via {source.adapter}{device}  ({state})  [{source.id}]"
-        )
+        phone = source.phone
+        label = f" [{phone.kind}]" if phone else ""
+        name = phone.name if phone and phone.name else source.name
+        lines.append(f" {marker} {name}  via {source.adapter}{label}  ({state})  [{source.id}]")
     return lines
 
 
@@ -95,10 +96,18 @@ def format_status(status: HotspotStatus) -> list[str]:
 
 
 def format_driver(status: DriverStatus) -> list[str]:
+    title = f"{status.device} USB driver ({status.name})"
     if status.installed:
         version = f" {status.version}" if status.version else ""
-        return [f"iPhone USB driver ({status.name}): installed{version}"]
-    return [f"iPhone USB driver ({status.name}): not installed", *(f"  {hint}" for hint in status.hints)]
+        detail = f" - {status.detail}" if status.detail else ""
+        head = f"{title}: installed{version}{detail}"
+    else:
+        head = f"{title}: not installed"
+    return [head, *(f"  {hint}" for hint in status.hints)]
+
+
+def format_drivers(statuses: Sequence[DriverStatus]) -> list[str]:
+    return [line for status in statuses for line in format_driver(status)]
 
 
 def _progress(message: str) -> None:
@@ -110,9 +119,9 @@ def run(command: str, backend: HotspotBackend, *, install: bool = False, force: 
     """Execute ``command`` and return the lines to print."""
     if command == "driver":
         if not install:
-            return format_driver(backend.driver_status())
+            return format_drivers(backend.driver_statuses())
         note = backend.install_driver(force=force, progress=_progress)
-        return [*([note] if note else []), *format_driver(backend.driver_status())]
+        return [*([note] if note else []), *format_drivers(backend.driver_statuses())]
     if command == "list":
         return [
             *format_transmitters(backend.list_transmitters()),

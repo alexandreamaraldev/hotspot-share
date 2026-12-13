@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from hotspot_share.platforms.linux import iphone
+from hotspot_share.platforms.linux.kernel import module_available
 
 RELEASE = "6.8.0-test"
 
@@ -31,11 +32,11 @@ def test_everything_present_via_loaded_module(tmp_path: Path) -> None:
 
 def test_module_found_in_modules_dep(tmp_path: Path) -> None:
     dep = "kernel/drivers/net/usb/ipheth.ko.zst: kernel/drivers/net/mii.ko.zst\n"
-    assert iphone.ipheth_available(rootfs(tmp_path, dep=dep), RELEASE)
+    assert module_available("ipheth", rootfs(tmp_path, dep=dep), RELEASE)
 
 
 def test_module_found_as_builtin(tmp_path: Path) -> None:
-    assert iphone.ipheth_available(rootfs(tmp_path, builtin="kernel/drivers/net/usb/ipheth.ko\n"), RELEASE)
+    assert module_available("ipheth", rootfs(tmp_path, builtin="kernel/drivers/net/usb/ipheth.ko\n"), RELEASE)
 
 
 def test_missing_pieces_produce_hints(tmp_path: Path) -> None:
@@ -49,4 +50,4 @@ def test_usbmuxd_on_path(tmp_path: Path) -> None:
 
 
 def test_missing_kernel_tree_is_not_an_error(tmp_path: Path) -> None:
-    assert not iphone.ipheth_available(tmp_path, "nonexistent")
+    assert not module_available("ipheth", tmp_path, "nonexistent")

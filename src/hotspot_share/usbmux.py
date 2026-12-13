@@ -15,11 +15,12 @@ import struct
 from contextlib import closing
 from dataclasses import dataclass
 
+from .phones import clean_name
+
 USBMUXD_ADDRESS = ("127.0.0.1", 27015)
 LOCKDOWN_PORT = 62078
 TIMEOUT = 2.0
 MAX_MESSAGE = 1024 * 1024
-MAX_NAME = 64
 CLIENT = {"ClientVersionString": "hotspot-share", "ProgName": "hotspot-share"}
 USBMUX_VERSION_PLIST = 1
 USBMUX_TYPE_PLIST = 8
@@ -64,14 +65,6 @@ def _lockdown(connection: socket.socket, request: dict) -> dict:
     return plistlib.loads(_read(connection, length))
 
 
-def clean(name: object) -> str | None:
-    """A printable one-line name: the phone is not trusted not to send escape codes."""
-    if not isinstance(name, str):
-        return None
-    name = "".join(char for char in name if char.isprintable()).strip()[:MAX_NAME]
-    return name or None
-
-
 def lookup_name(device_id: int, address: tuple[str, int], timeout: float) -> str | None:
     with closing(socket.create_connection(address, timeout=timeout)) as connection:
         reply = _mux(
@@ -81,7 +74,7 @@ def lookup_name(device_id: int, address: tuple[str, int], timeout: float) -> str
         )
         if reply.get("Number") != 0:
             return None
-        return clean(_lockdown(connection, {"Request": "GetValue", "Key": "DeviceName"}).get("Value"))
+        return clean_name(_lockdown(connection, {"Request": "GetValue", "Key": "DeviceName"}).get("Value"))
 
 
 def connected_devices(address: tuple[str, int] = USBMUXD_ADDRESS, timeout: float = TIMEOUT) -> list[Device]:
