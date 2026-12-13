@@ -12,11 +12,12 @@ from hotspot_share import usbmux
 from hotspot_share.models import Phone
 from hotspot_share.phones import ANDROID, IPHONE
 
-pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows-only APIs")
+if sys.platform != "win32":
+    # The module builds Windows adapter objects at import time, so it cannot even be collected elsewhere.
+    pytest.skip("Windows-only APIs", allow_module_level=True)
 
-if sys.platform == "win32":
-    from hotspot_share.platforms.windows import phones, pnp
-    from hotspot_share.platforms.windows.network import AdapterInfo
+from hotspot_share.platforms.windows import phones, pnp
+from hotspot_share.platforms.windows.network import AdapterInfo
 
 
 @pytest.mark.parametrize(
