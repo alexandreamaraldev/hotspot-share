@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from typing import Protocol
 
 from .config import HotspotSettings
 from .errors import HotspotError
-from .models import HotspotStatus, Source, Transmitter
+from .models import DriverStatus, HotspotStatus, Source, Transmitter
 
 __all__ = ["HotspotBackend", "HotspotError", "get_backend"]
 
@@ -28,6 +29,14 @@ class HotspotBackend(Protocol):
         ...
 
     def status(self) -> HotspotStatus: ...
+
+    def driver_status(self) -> DriverStatus:
+        """Report whether the iPhone USB tethering driver stack is present."""
+        ...
+
+    def install_driver(self, *, force: bool, progress: Callable[[str], None]) -> str | None:
+        """Install the driver where the OS needs one; return an optional note."""
+        ...
 
 
 def get_backend(settings: HotspotSettings, platform: str = sys.platform) -> HotspotBackend:

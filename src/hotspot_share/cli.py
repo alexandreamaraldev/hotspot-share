@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
 
 from . import __version__
 from .backends import HotspotBackend, get_backend
 from .config import ConfigurationError, load_settings
 from .errors import HotspotError
-from .models import HotspotStatus, Source, Transmitter
+from .models import DriverStatus, HotspotStatus, Source, Transmitter
 
-COMMANDS = ("list", "start", "stop", "status")
+COMMANDS = ("list", "start", "stop", "status", "driver")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -37,6 +38,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--source",
         metavar="NAME",
         help="receiver: connection whose internet is shared (overrides HOTSPOT_SOURCE)",
+    )
+    parser.add_argument(
+        "--install",
+        action="store_true",
+        help="with 'driver': download Apple's iPhone USB driver from Apple and install it (Windows)",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="with 'driver --install': reinstall even if already installed",
     )
     parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {__version__}")
     return parser
@@ -80,8 +91,25 @@ def format_status(status: HotspotStatus) -> list[str]:
     return lines
 
 
-def run(command: str, backend: HotspotBackend) -> list[str]:
+def format_driver(status: DriverStatus) -> list[str]:
+    if status.installed:
+        version = f" {status.version}" if status.version else ""
+        return [f"iPhone USB driver ({status.name}): installed{version}"]
+    return [f"iPhone USB driver ({status.name}): not installed", *(f"  {hint}" for hint in status.hints)]
+
+
+def _progress(message: str) -> None:
+    sys.stdout.write(message)
+    sys.stdout.flush()
+
+
+def run(command: str, backend: HotspotBackend, *, install: bool = False, force: bool = False) -> list[str]:
     """Execute ``command`` and return the lines to print."""
+    if command == "driver":
+        if not install:
+            return format_driver(backend.driver_status())
+        note = backend.install_driver(force=force, progress=_progress)
+        return [*([note] if note else []), *format_driver(backend.driver_status())]
     if command == "list":
         return [
             *format_transmitters(backend.list_transmitters()),
@@ -102,12 +130,21 @@ def run(command: str, backend: HotspotBackend) -> list[str]:
 def main(argv: Sequence[str] | None = None) -> None:
     parser = build_parser()
     arguments = parser.parse_args(argv)
+    if arguments.command != "driver" and (arguments.install or arguments.force):
+        parser.error("--install and --force only apply to the 'driver' command")
+    if arguments.force and not arguments.install:
+        parser.error("--force requires --install")
     try:
         settings = load_settings(
             require_credentials=arguments.command == "start",
             overrides={"interface": arguments.interface, "source": arguments.source},
         )
-        lines = run(arguments.command, get_backend(settings))
+        lines = run(
+            arguments.command,
+            get_backend(settings),
+            install=arguments.install,
+            force=arguments.force,
+        )
     except (ConfigurationError, HotspotError) as error:
         parser.exit(1, f"error: {error}\n")
     except KeyboardInterrupt:

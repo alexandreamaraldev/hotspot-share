@@ -148,3 +148,15 @@ def test_status_survives_netlink_errors(bus) -> None:
         raise PermissionError(1, "Operation not permitted")
 
     assert backend(bus, stations=fail).status().clients is None
+
+
+def test_install_driver_never_downloads_on_linux(bus, monkeypatch) -> None:
+    from hotspot_share.models import DriverStatus
+    from hotspot_share.platforms.linux import backend as linux
+
+    monkeypatch.setattr(linux.iphone, "status", lambda: DriverStatus(False, "ipheth", hints=("usbmuxd missing",)))
+    with pytest.raises(HotspotError, match="nothing to download. usbmuxd missing"):
+        backend(bus).install_driver(force=False, progress=print)
+
+    monkeypatch.setattr(linux.iphone, "status", lambda: DriverStatus(True, "ipheth"))
+    assert "nothing to download" in backend(bus).install_driver(force=False, progress=print)

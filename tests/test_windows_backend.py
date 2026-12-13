@@ -218,3 +218,26 @@ def test_stop_and_status_fall_back_when_source_is_gone(winrt) -> None:
 def test_start_still_rejects_missing_source(winrt) -> None:
     with pytest.raises(HotspotError, match="not found"):
         make(source="unplugged iphone").start()
+
+
+def test_driver_status(winrt) -> None:
+    with patch.object(win.iphone, "installed_version", return_value=None):
+        status = make().driver_status()
+        assert (status.installed, status.hints) == (False, ("Run: hotspot-share driver --install",))
+    with patch.object(win.iphone, "installed_version", return_value="19.4.0.10"):
+        assert make().driver_status().version == "19.4.0.10"
+
+
+@pytest.mark.parametrize(("version", "hinted"), [(None, True), ("19.4.0.10", False)])
+def test_no_internet_error_hints_at_driver(winrt, version, hinted: bool) -> None:
+    with patch.object(win.NetworkInformation, "get_internet_connection_profile", return_value=None), \
+         patch.object(win.iphone, "installed_version", return_value=version):
+        with pytest.raises(HotspotError) as error:
+            make().start()
+    assert ("driver --install" in str(error.value)) is hinted
+
+
+def test_install_driver_wraps_os_errors(winrt) -> None:
+    with patch.object(win.iphone, "install", side_effect=OSError(5, "denied")):
+        with pytest.raises(HotspotError, match="Driver installation failed"):
+            make().install_driver(force=False, progress=print)

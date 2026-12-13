@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from collections.abc import Callable
 from typing import Any
 
 from winrt.windows.devices.wifi import WiFiAdapter
@@ -19,9 +20,9 @@ from winrt.windows.networking.networkoperators import (
 
 from ...config import HotspotSettings
 from ...errors import HotspotError
-from ...models import HotspotStatus, Source, Transmitter
+from ...models import DriverStatus, HotspotStatus, Source, Transmitter
 from ...selection import find_one, normalize_guid
-from . import network
+from . import iphone, network
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,17 @@ class WindowsHotspotBackend:
 
     def status(self) -> HotspotStatus:
         return asyncio.run(self._status())
+
+    def driver_status(self) -> DriverStatus:
+        version = _driver_version()
+        hints = () if version else ("Run: hotspot-share driver --install",)
+        return DriverStatus(version is not None, iphone.DRIVER_NAME, version, hints)
+
+    def install_driver(self, *, force: bool, progress: Callable[[str], None]) -> str | None:
+        try:
+            return iphone.install(force=force, progress=progress)
+        except OSError as error:
+            raise HotspotError(f"Driver installation failed: {error}") from error
 
     # -- discovery --------------------------------------------------------
 
@@ -133,7 +145,8 @@ class WindowsHotspotBackend:
         if selected is None and not strict and candidates:
             selected = candidates[0]
         if selected is None:
-            raise HotspotError("No internet connection found to share. Pass --source.")
+            hint = "" if _driver_version() else " iPhone over USB? Run: hotspot-share driver --install"
+            raise HotspotError(f"No internet connection found to share. Pass --source.{hint}")
         return selected
 
     async def _select_transmitter(self) -> _Candidate:
@@ -202,6 +215,13 @@ class WindowsHotspotBackend:
             clients=manager.client_count,
             max_clients=manager.max_client_count,
         )
+
+
+def _driver_version() -> str | None:
+    try:
+        return iphone.installed_version()
+    except OSError as error:
+        raise HotspotError(f"Cannot query Windows Installer: {error}") from error
 
 
 def _profile_key(profile) -> tuple[str, str] | None:

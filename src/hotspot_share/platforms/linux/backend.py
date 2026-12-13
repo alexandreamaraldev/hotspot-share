@@ -7,9 +7,9 @@ from collections.abc import Callable
 
 from ...config import HotspotSettings
 from ...errors import HotspotError
-from ...models import HotspotStatus, Source, Transmitter
+from ...models import DriverStatus, HotspotStatus, Source, Transmitter
 from ...selection import find_one
-from . import nl80211
+from . import iphone, nl80211
 from .networkmanager import (
     ACTIVE_STATE_ACTIVATED,
     ActiveConnection,
@@ -117,6 +117,15 @@ class LinuxHotspotBackend:
             transmitter=interface,
             clients=clients,
         )
+
+    def driver_status(self) -> DriverStatus:
+        return iphone.status()
+
+    def install_driver(self, *, force: bool, progress: Callable[[str], None]) -> str | None:
+        status = self.driver_status()
+        if status.installed:
+            return "Linux uses the in-kernel ipheth driver; nothing to download."
+        raise HotspotError("Linux uses the in-kernel ipheth driver; nothing to download. " + " ".join(status.hints))
 
     # -- helpers ----------------------------------------------------------
 

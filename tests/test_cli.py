@@ -8,12 +8,13 @@ from hotspot_share import __version__, cli
 from hotspot_share.backends import get_backend
 from hotspot_share.config import HotspotSettings
 from hotspot_share.errors import HotspotError
-from hotspot_share.models import HotspotStatus, Source, Transmitter
+from hotspot_share.models import DriverStatus, HotspotStatus, Source, Transmitter
 
 
 class FakeBackend:
     def __init__(self, *, active: bool = False) -> None:
         self.active = active
+        self.driver_installed = False
         self.calls: list[str] = []
 
     def list_transmitters(self):
@@ -36,6 +37,18 @@ class FakeBackend:
         self.calls.append("stop")
         was_active, self.active = self.active, False
         return was_active
+
+    def driver_status(self) -> DriverStatus:
+        self.calls.append("driver_status")
+        if self.driver_installed:
+            return DriverStatus(True, "AMDS", "19.4")
+        return DriverStatus(False, "AMDS", hints=("Run: hotspot-share driver --install",))
+
+    def install_driver(self, *, force: bool, progress) -> str | None:
+        self.calls.append(f"install_driver(force={force})")
+        progress("downloading\n")
+        self.driver_installed = True
+        return "Restart Windows to finish installing the driver."
 
     def status(self) -> HotspotStatus:
         self.calls.append("status")
@@ -128,3 +141,29 @@ def test_version_flag(capsys) -> None:
 def test_unknown_platform_is_rejected() -> None:
     with pytest.raises(HotspotError, match="Unsupported"):
         get_backend(HotspotSettings(), platform="darwin")
+
+
+def test_driver_reports_status_without_credentials(capsys) -> None:
+    backend = FakeBackend()
+    load, out = invoke(["driver"], backend, capsys)
+    load.assert_called_once_with(require_credentials=False, overrides={"interface": None, "source": None})
+    assert backend.calls == ["driver_status"]
+    assert out.splitlines() == ["iPhone USB driver (AMDS): not installed", "  Run: hotspot-share driver --install"]
+
+
+def test_driver_install_streams_progress_then_reports(capsys) -> None:
+    backend = FakeBackend()
+    _, out = invoke(["driver", "--install", "--force"], backend, capsys)
+    assert backend.calls == ["install_driver(force=True)", "driver_status"]
+    assert out.splitlines() == [
+        "downloading",
+        "Restart Windows to finish installing the driver.",
+        "iPhone USB driver (AMDS): installed 19.4",
+    ]
+
+
+@pytest.mark.parametrize("argv", [["start", "--install"], ["status", "--force"], ["driver", "--force"]])
+def test_driver_flags_are_validated(argv, capsys) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(argv)
+    assert exit_info.value.code == 2

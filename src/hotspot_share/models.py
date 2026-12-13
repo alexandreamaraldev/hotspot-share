@@ -32,3 +32,13 @@ class HotspotStatus:
     transmitter: str | None = None
     clients: int | None = None
     max_clients: int | None = None
+
+
+@dataclass(frozen=True)
+class DriverStatus:
+    """Whether the iPhone USB tethering driver stack is present."""
+
+    installed: bool
+    name: str
+    version: str | None = None
+    hints: tuple[str, ...] = ()
