@@ -1,10 +1,10 @@
 //! Read the name of the iPhones plugged in over USB.
 //!
-//! Windows only knows them as "Apple iPhone". The name the owner gave the phone
-//! lives on the phone: Apple's usbmuxd (the *Apple Mobile Device Service*
-//! installed with the driver, listening on localhost) tunnels to the phone's
-//! `lockdownd`, which answers `GetValue DeviceName` even before the computer is
-//! trusted. Everything is best effort: any failure just means "no names".
+//! The name the owner gave the phone lives on the phone: usbmuxd tunnels to
+//! the phone's `lockdownd`, which answers `GetValue DeviceName` even before the
+//! computer is trusted. On Windows, usbmuxd listens on `127.0.0.1:27015`; on
+//! Linux it listens on a Unix socket at `/var/run/usbmuxd`. Everything is best
+//! effort: any failure just means "no names".
 
 use std::io::{self, Cursor, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -15,6 +15,8 @@ use plist::{Dictionary, Value};
 use crate::phones::clean_name;
 
 pub const USBMUXD_ADDRESS: ([u8; 4], u16) = ([127, 0, 0, 1], 27015);
+#[cfg(unix)]
+pub const USBMUXD_PATH: &str = "/var/run/usbmuxd";
 pub const LOCKDOWN_PORT: u16 = 62078;
 pub const TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_MESSAGE: u32 = 1024 * 1024;
@@ -54,13 +56,13 @@ fn parse(body: &[u8]) -> io::Result<Dictionary> {
         .ok_or_else(|| invalid("plist is not a dictionary"))
 }
 
-fn read_body(connection: &mut TcpStream, length: u32) -> io::Result<Vec<u8>> {
+fn read_body<R: Read>(reader: &mut R, length: u32) -> io::Result<Vec<u8>> {
     let mut body = vec![0; length as usize];
-    connection.read_exact(&mut body)?;
+    reader.read_exact(&mut body)?;
     Ok(body)
 }
 
-fn mux(connection: &mut TcpStream, mut request: Dictionary) -> io::Result<Dictionary> {
+fn mux<S: Read + Write>(connection: &mut S, mut request: Dictionary) -> io::Result<Dictionary> {
     request.insert("ClientVersionString".into(), LABEL.into());
     request.insert("ProgName".into(), LABEL.into());
     let body = to_xml(request)?;
@@ -81,7 +83,7 @@ fn mux(connection: &mut TcpStream, mut request: Dictionary) -> io::Result<Dictio
     parse(&read_body(connection, length - 16)?)
 }
 
-fn lockdown(connection: &mut TcpStream, mut request: Dictionary) -> io::Result<Dictionary> {
+fn lockdown<S: Read + Write>(connection: &mut S, mut request: Dictionary) -> io::Result<Dictionary> {
     request.insert("Label".into(), LABEL.into());
     let body = to_xml(request)?;
     let length = u32::try_from(body.len()).map_err(|_| invalid("request too large"))?;
@@ -96,11 +98,22 @@ fn lockdown(connection: &mut TcpStream, mut request: Dictionary) -> io::Result<D
     parse(&read_body(connection, length)?)
 }
 
-fn connect(address: SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
+fn connect_tcp(address: SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
     let connection = TcpStream::connect_timeout(&address, timeout)?;
     connection.set_read_timeout(Some(timeout))?;
     connection.set_write_timeout(Some(timeout))?;
     Ok(connection)
+}
+
+#[cfg(unix)]
+fn connect_unix(
+    path: &std::path::Path,
+    timeout: Duration,
+) -> io::Result<std::os::unix::net::UnixStream> {
+    let stream = std::os::unix::net::UnixStream::connect(path)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    Ok(stream)
 }
 
 fn dictionary(pairs: &[(&str, Value)]) -> Dictionary {
@@ -110,12 +123,12 @@ fn dictionary(pairs: &[(&str, Value)]) -> Dictionary {
         .collect()
 }
 
-fn lookup_name(
-    device_id: u64,
-    address: SocketAddr,
-    timeout: Duration,
-) -> io::Result<Option<String>> {
-    let mut connection = connect(address, timeout)?;
+fn lookup_name_with<S, F>(device_id: u64, connect: &F) -> io::Result<Option<String>>
+where
+    S: Read + Write,
+    F: Fn() -> io::Result<S>,
+{
+    let mut connection = connect()?;
     // PortNumber is big-endian on the wire: usbmuxd expects htons(port).
     let port = u16::from_ne_bytes(LOCKDOWN_PORT.to_be_bytes());
     let reply = mux(
@@ -153,12 +166,15 @@ fn usb_device(device: &Value) -> Option<(u64, String)> {
     Some((id, serial.to_owned()))
 }
 
-/// The devices connected over USB with their names; empty when usbmuxd is not running.
-pub fn connected_devices_at(address: SocketAddr, timeout: Duration) -> Vec<Device> {
-    let devices = connect(address, timeout)
-        .and_then(|mut connection| {
+fn connected_devices_with<S, F>(connect: F) -> Vec<Device>
+where
+    S: Read + Write,
+    F: Fn() -> io::Result<S>,
+{
+    let devices = connect()
+        .and_then(|mut c| {
             mux(
-                &mut connection,
+                &mut c,
                 dictionary(&[("MessageType", "ListDevices".into())]),
             )
         })
@@ -170,7 +186,7 @@ pub fn connected_devices_at(address: SocketAddr, timeout: Duration) -> Vec<Devic
         .iter()
         .filter_map(usb_device)
         .filter_map(|(id, serial)| {
-            let name = lookup_name(id, address, timeout).ok()??;
+            let name = lookup_name_with(id, &connect).ok()??;
             Some(Device {
                 serial: normalize_serial(&serial),
                 name,
@@ -179,9 +195,29 @@ pub fn connected_devices_at(address: SocketAddr, timeout: Duration) -> Vec<Devic
         .collect()
 }
 
-/// [`connected_devices_at`] the local usbmuxd.
+/// The devices connected over USB with their names; empty when usbmuxd is not running.
+/// Used on Windows, where usbmuxd listens on TCP.
+pub fn connected_devices_at(address: SocketAddr, timeout: Duration) -> Vec<Device> {
+    connected_devices_with(move || connect_tcp(address, timeout))
+}
+
+/// [`connected_devices_at`] the local Windows usbmuxd.
+#[cfg(windows)]
 pub fn connected_devices() -> Vec<Device> {
     connected_devices_at(USBMUXD_ADDRESS.into(), TIMEOUT)
+}
+
+/// The devices connected over USB with their names; empty when usbmuxd is not running.
+/// Used on Linux, where usbmuxd listens on a Unix domain socket.
+#[cfg(unix)]
+pub fn connected_devices_unix_at(path: &std::path::Path, timeout: Duration) -> Vec<Device> {
+    connected_devices_with(move || connect_unix(path, timeout))
+}
+
+/// [`connected_devices_unix_at`] the local Linux usbmuxd.
+#[cfg(unix)]
+pub fn connected_devices_unix() -> Vec<Device> {
+    connected_devices_unix_at(std::path::Path::new(USBMUXD_PATH), TIMEOUT)
 }
 
 #[cfg(test)]
@@ -191,11 +227,11 @@ mod tests {
     use std::net::TcpListener;
     use std::thread;
 
-    fn read_plist(connection: &mut TcpStream, length: u32) -> Dictionary {
+    fn read_plist<S: Read>(connection: &mut S, length: u32) -> Dictionary {
         parse(&read_body(connection, length).unwrap()).unwrap()
     }
 
-    fn mux_reply(connection: &mut TcpStream, payload: Dictionary) {
+    fn mux_reply<S: Write>(connection: &mut S, payload: Dictionary) {
         let body = to_xml(payload).unwrap();
         let mut packet = Vec::new();
         for field in [16 + body.len() as u32, 1, 8, 1] {
@@ -205,8 +241,8 @@ mod tests {
         connection.write_all(&packet).unwrap();
     }
 
-    fn handle(
-        connection: &mut TcpStream,
+    fn handle<S: Read + Write>(
+        connection: &mut S,
         devices: &[Value],
         names: &HashMap<u64, Value>,
         connect_result: u64,
@@ -262,7 +298,7 @@ mod tests {
         connection.write_all(&body)
     }
 
-    /// A fake usbmuxd + lockdownd on a local port, serving until the test ends.
+    /// A fake usbmuxd + lockdownd on a local TCP port, serving until the test ends.
     fn daemon(devices: Vec<Value>, names: &[(u64, Value)], connect_result: u64) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -391,5 +427,91 @@ mod tests {
             connected_devices_at(address, Duration::from_millis(500)),
             []
         );
+    }
+
+    #[cfg(unix)]
+    mod unix_tests {
+        use super::*;
+        use std::os::unix::net::UnixListener;
+
+        /// A fake usbmuxd on a temporary Unix socket, serving until the test ends.
+        fn unix_daemon(
+            socket_path: &std::path::Path,
+            devices: Vec<Value>,
+            names: Vec<(u64, Value)>,
+            connect_result: u64,
+        ) {
+            let listener = UnixListener::bind(socket_path).unwrap();
+            let names: HashMap<u64, Value> = names.into_iter().collect();
+            thread::spawn(move || {
+                for connection in listener.incoming() {
+                    let Ok(mut connection) = connection else {
+                        return;
+                    };
+                    let _ = handle(&mut connection, &devices, &names, connect_result);
+                }
+            });
+        }
+
+        fn temp_socket(tag: &str) -> std::path::PathBuf {
+            std::env::temp_dir().join(format!(
+                "hotspot-share-usbmuxd-test-{}-{tag}",
+                std::process::id()
+            ))
+        }
+
+        #[test]
+        fn reads_iphone_name_through_unix_socket() {
+            let path = temp_socket("name");
+            let _ = std::fs::remove_file(&path);
+            unix_daemon(
+                &path,
+                vec![usb(1, SERIAL)],
+                vec![(1, "Alexandre's iPhone".into())],
+                0,
+            );
+            let devices =
+                connected_devices_unix_at(&path, Duration::from_secs(2));
+            assert_eq!(
+                devices,
+                [Device {
+                    serial: "0000810100012D542E28801E".into(),
+                    name: "Alexandre's iPhone".into(),
+                }]
+            );
+            let _ = std::fs::remove_file(&path);
+        }
+
+        #[test]
+        fn unix_no_socket_means_no_names() {
+            let path = temp_socket("missing");
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(
+                connected_devices_unix_at(&path, Duration::from_millis(500)),
+                []
+            );
+        }
+
+        #[test]
+        fn unix_multiple_phones() {
+            let path = temp_socket("multi");
+            let _ = std::fs::remove_file(&path);
+            unix_daemon(
+                &path,
+                vec![usb(1, "AAAA-1111"), usb(2, "BBBB-2222")],
+                vec![(1, "Alice".into()), (2, "Bob".into())],
+                0,
+            );
+            let devices =
+                connected_devices_unix_at(&path, Duration::from_secs(2));
+            assert_eq!(
+                devices,
+                [
+                    Device { serial: "AAAA1111".into(), name: "Alice".into() },
+                    Device { serial: "BBBB2222".into(), name: "Bob".into() },
+                ]
+            );
+            let _ = std::fs::remove_file(&path);
+        }
     }
 }
