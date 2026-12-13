@@ -23,6 +23,7 @@ class Source:
     id: str
     connected: bool
     primary: bool = False
+    device: str | None = None  # e.g. "iPhone", when the adapter is a known tethering device
 
 
 @dataclass(frozen=True)

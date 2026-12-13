@@ -76,6 +76,8 @@ changes to its SSID and password take effect.
 
 To share an iPhone's connection over USB, turn on **Personal Hotspot** on the
 iPhone, plug it in and tap **Trust**. It then appears as a source in `list`.
+Windows names that connection `Ethernet` (or `Ethernet 2`, ...), so `list` marks it
+with `[iPhone]` when the adapter is Apple's.
 
 **Windows** needs Apple's driver (*Apple Mobile Device Support*, the
 "Apple Mobile Device Ethernet" adapter). Without it the iPhone shows up only as

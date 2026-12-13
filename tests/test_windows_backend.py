@@ -106,9 +106,9 @@ def test_list_transmitters_uses_friendly_names(winrt) -> None:
 
 def test_list_sources_skips_unbound_profiles(winrt) -> None:
     sources = make().list_sources()
-    assert [(s.name, s.adapter, s.connected, s.primary) for s in sources] == [
-        ("Home", "Wi-Fi", False, False),
-        ("iPhone", "Ethernet 3", True, True),
+    assert [(s.name, s.adapter, s.connected, s.primary, s.device) for s in sources] == [
+        ("Home", "Wi-Fi", False, False, None),
+        ("iPhone", "Ethernet 3", True, True, "iPhone"),
     ]
 
 

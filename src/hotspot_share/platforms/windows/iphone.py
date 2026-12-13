@@ -43,6 +43,7 @@ DRIVER_FEATURE = "MobileDrivers"
 # What actually matters is that both packages are staged in the driver store:
 # the USB device (appleusb) and the "Apple Mobile Device Ethernet" adapter
 # (netaapl64). This holds across versions and however the product was installed.
+APPLE_ADAPTER_PREFIX = "Apple Mobile Device"  # "Apple Mobile Device Ethernet"
 DRIVER_STORE_PACKAGES = ("appleusb.inf_*", "netaapl64.inf_*")
 MSIEXEC_PROPERTIES = "INSTALL_DRIVERS=1 ADDLOCAL=ALL"
 INSTALLSTATE_LOCAL = 3
@@ -147,6 +148,11 @@ def installed_version(
         if has_drivers(product):
             return version(product) or "unknown"
     return None
+
+
+def device_label(adapter_description: str) -> str | None:
+    """"iPhone" for the adapter Apple's driver creates: Windows only names it "Ethernet N"."""
+    return "iPhone" if adapter_description.startswith(APPLE_ADAPTER_PREFIX) else None
 
 
 # -- download -----------------------------------------------------------------

@@ -109,6 +109,7 @@ class WindowsHotspotBackend:
                 connected=profile.get_network_connectivity_level()
                 == NetworkConnectivityLevel.INTERNET_ACCESS,
                 primary=key == primary,
+                device=iphone.device_label(info.description) if info else None,
             )
             candidates.append(_Candidate(model, profile))
         return candidates

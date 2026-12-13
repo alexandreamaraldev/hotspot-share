@@ -217,6 +217,11 @@ def test_installed_version_requires_the_driver_feature() -> None:
     assert version(has_drivers=lambda code: False) is None
 
 
+def test_device_label_names_the_apple_adapter() -> None:
+    assert ip.device_label("Apple Mobile Device Ethernet") == "iPhone"
+    assert ip.device_label("Realtek PCIe GbE Family Controller") is None
+
+
 def staged_store(tmp_path: Path, *packages: str) -> Path:
     for package in packages:
         (tmp_path / package).mkdir()
