@@ -91,6 +91,29 @@ jobs:
           echo "$output"
           grep -Eq "NetworkManager|D-Bus" <<< "$output"
 
+      # A real NetworkManager on the bus, managing nothing so the runner keeps
+      # its network: checks the D-Bus calls and the types of every reply.
+      - name: Smoke test against NetworkManager (linux)
+        if: runner.os == 'Linux'
+        env:
+          HOTSPOT_SSID: smoke-test
+          HOTSPOT_PASSWORD: smoke-test-password
+        run: |
+          sudo mkdir -p /etc/NetworkManager/conf.d
+          printf '[keyfile]\nunmanaged-devices=*\n' | sudo tee /etc/NetworkManager/conf.d/99-unmanaged.conf
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends network-manager > /dev/null
+          sudo systemctl start NetworkManager
+          for _ in $(seq 30); do busctl status org.freedesktop.NetworkManager > /dev/null 2>&1 && break; sleep 1; done
+          ./target/debug/hotspot-share list
+          [ "$(./target/debug/hotspot-share status)" = "State: OFF" ]
+          ./target/debug/hotspot-share stop | grep -q "already off"
+          if output="$(./target/debug/hotspot-share start 2>&1)"; then
+            echo "::error::start succeeded without a Wi-Fi card: $output"; exit 1
+          fi
+          echo "$output"
+          grep -q "No Wi-Fi card found." <<< "$output"
+
   lock:
     name: Lockfile and requirements.txt
     runs-on: ubuntu-latest
