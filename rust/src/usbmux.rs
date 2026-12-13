@@ -83,7 +83,10 @@ fn mux<S: Read + Write>(connection: &mut S, mut request: Dictionary) -> io::Resu
     parse(&read_body(connection, length - 16)?)
 }
 
-fn lockdown<S: Read + Write>(connection: &mut S, mut request: Dictionary) -> io::Result<Dictionary> {
+fn lockdown<S: Read + Write>(
+    connection: &mut S,
+    mut request: Dictionary,
+) -> io::Result<Dictionary> {
     request.insert("Label".into(), LABEL.into());
     let body = to_xml(request)?;
     let length = u32::try_from(body.len()).map_err(|_| invalid("request too large"))?;
@@ -172,12 +175,7 @@ where
     F: Fn() -> io::Result<S>,
 {
     let devices = connect()
-        .and_then(|mut c| {
-            mux(
-                &mut c,
-                dictionary(&[("MessageType", "ListDevices".into())]),
-            )
-        })
+        .and_then(|mut c| mux(&mut c, dictionary(&[("MessageType", "ListDevices".into())])))
         .ok()
         .and_then(|reply| reply.get("DeviceList").and_then(Value::as_array).cloned())
         .unwrap_or_default();
@@ -470,8 +468,7 @@ mod tests {
                 vec![(1, "Alexandre's iPhone".into())],
                 0,
             );
-            let devices =
-                connected_devices_unix_at(&path, Duration::from_secs(2));
+            let devices = connected_devices_unix_at(&path, Duration::from_secs(2));
             assert_eq!(
                 devices,
                 [Device {
@@ -502,13 +499,18 @@ mod tests {
                 vec![(1, "Alice".into()), (2, "Bob".into())],
                 0,
             );
-            let devices =
-                connected_devices_unix_at(&path, Duration::from_secs(2));
+            let devices = connected_devices_unix_at(&path, Duration::from_secs(2));
             assert_eq!(
                 devices,
                 [
-                    Device { serial: "AAAA1111".into(), name: "Alice".into() },
-                    Device { serial: "BBBB2222".into(), name: "Bob".into() },
+                    Device {
+                        serial: "AAAA1111".into(),
+                        name: "Alice".into()
+                    },
+                    Device {
+                        serial: "BBBB2222".into(),
+                        name: "Bob".into()
+                    },
                 ]
             );
             let _ = std::fs::remove_file(&path);

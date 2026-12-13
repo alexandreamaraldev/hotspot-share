@@ -81,7 +81,12 @@ pub struct LinuxHotspotBackend<N: NetworkManager, H: Host> {
 
 impl<N: NetworkManager, H: Host> LinuxHotspotBackend<N, H> {
     pub fn new(settings: HotspotSettings, nm: N, host: H) -> Self {
-        Self { settings, nm, host, nat: RefCell::new(None) }
+        Self {
+            settings,
+            nm,
+            host,
+            nat: RefCell::new(None),
+        }
     }
 
     fn active_hotspot(&self) -> Result<Option<ActiveConnection>> {
@@ -140,7 +145,11 @@ impl<N: NetworkManager, H: Host> LinuxHotspotBackend<N, H> {
             })?
             .clone();
         let original_metric = self.nm.connection_route_metric(&active.connection)?;
-        Ok(Some(NatState { settings: active.connection, device, original_metric }))
+        Ok(Some(NatState {
+            settings: active.connection,
+            device,
+            original_metric,
+        }))
     }
 
     /// Poll `active` until it is activated, like `nmcli` does before returning.
@@ -234,7 +243,8 @@ impl<N: NetworkManager, H: Host> HotspotBackend for LinuxHotspotBackend<N, H> {
             None
         };
         if let Some(ref state) = nat {
-            self.nm.reapply_with_metric(&state.device, &state.settings, NAT_METRIC)?;
+            self.nm
+                .reapply_with_metric(&state.device, &state.settings, NAT_METRIC)?;
         }
         for path in self.nm.connections_named(CONNECTION_NAME)? {
             self.nm.delete_connection(&path)?; // recreate so SSID/password changes apply
@@ -258,9 +268,9 @@ impl<N: NetworkManager, H: Host> HotspotBackend for LinuxHotspotBackend<N, H> {
         self.nm.deactivate(&active.path)?;
         if let Some(state) = self.nat.borrow_mut().take() {
             // Best-effort: failure here does not affect the hotspot being stopped.
-            let _ = self
-                .nm
-                .reapply_with_metric(&state.device, &state.settings, state.original_metric);
+            let _ =
+                self.nm
+                    .reapply_with_metric(&state.device, &state.settings, state.original_metric);
         }
         Ok(true)
     }
@@ -893,7 +903,12 @@ mod tests {
         let usb0 = bus.add_device("usb0", ETHERNET_TYPE);
         let iphone_conn = bus.add_connection(ethernet_settings("Conexão cabeada 1"));
         // Not made primary — the backend must handle non-primary sources now.
-        bus.activate(&iphone_conn, &[&usb0], "802-3-ethernet", ACTIVE_STATE_ACTIVATED);
+        bus.activate(
+            &iphone_conn,
+            &[&usb0],
+            "802-3-ethernet",
+            ACTIVE_STATE_ACTIVATED,
+        );
         let host = FakeHost {
             phones: HashMap::from([(
                 "usb0",
@@ -920,7 +935,11 @@ mod tests {
             .start()
             .unwrap();
         let metrics = bus.0.borrow().reapply_metrics.clone();
-        assert_eq!(metrics, [NAT_METRIC], "metric should be lowered to {NAT_METRIC}");
+        assert_eq!(
+            metrics,
+            [NAT_METRIC],
+            "metric should be lowered to {NAT_METRIC}"
+        );
     }
 
     #[test]
@@ -934,7 +953,11 @@ mod tests {
         backend.stop().unwrap();
         let metrics = bus.0.borrow().reapply_metrics.clone();
         // First call lowers to NAT_METRIC; second call restores to -1 (auto).
-        assert_eq!(metrics, [NAT_METRIC, -1], "metric should be restored to -1 (auto)");
+        assert_eq!(
+            metrics,
+            [NAT_METRIC, -1],
+            "metric should be restored to -1 (auto)"
+        );
     }
 
     #[test]

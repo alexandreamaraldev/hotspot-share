@@ -82,7 +82,11 @@ pub fn iphone_serial(interface: &str, root: &Path) -> Option<String> {
     let device = root.join("sys/class/net").join(interface).join("device");
     let raw = fs::read_to_string(device.join("..").join("serial")).ok()?;
     let s = raw.trim();
-    if s.is_empty() { None } else { Some(s.to_owned()) }
+    if s.is_empty() {
+        None
+    } else {
+        Some(s.to_owned())
+    }
 }
 
 /// The phone behind network `interface`, `None` for any other device.
