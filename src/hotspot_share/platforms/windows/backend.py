@@ -103,21 +103,35 @@ class WindowsHotspotBackend:
 
     # -- selection --------------------------------------------------------
 
-    def _select_source(self) -> _Candidate:
+    def _select_source(self, *, strict: bool) -> _Candidate:
+        """Resolve the ConnectionProfile the tethering manager is built from.
+
+        ``strict`` (``start``) requires the configured source to exist and have
+        internet. ``stop``/``status`` only need *a* bound profile, so they fall
+        back to the internet profile or any profile: unplugging the source must
+        not prevent turning the hotspot off.
+        """
         candidates = self._sources()
         if self.settings.source:
-            selected = find_one(
-                candidates,
-                self.settings.source,
-                kind="Source",
-                keys=lambda c: (c.model.name, c.model.adapter, c.model.id),
-                label=lambda c: f"{c.model.name} ({c.model.adapter})",
-            )
-            if not selected.model.connected:
-                raise HotspotError(f"Source {selected.model.name!r} has no internet access.")
-            return selected
+            try:
+                selected = find_one(
+                    candidates,
+                    self.settings.source,
+                    kind="Source",
+                    keys=lambda c: (c.model.name, c.model.adapter, c.model.id),
+                    label=lambda c: f"{c.model.name} ({c.model.adapter})",
+                )
+            except HotspotError:
+                if strict:
+                    raise
+            else:
+                if strict and not selected.model.connected:
+                    raise HotspotError(f"Source {selected.model.name!r} has no internet access.")
+                return selected
 
         selected = next((c for c in candidates if c.model.primary), None)
+        if selected is None and not strict and candidates:
+            selected = candidates[0]
         if selected is None:
             raise HotspotError("No internet connection found to share. Pass --source.")
         return selected
@@ -136,17 +150,18 @@ class WindowsHotspotBackend:
             label=lambda c: c.model.name,
         )
 
-    async def _manager(self) -> tuple[Any, Transmitter]:
-        source = self._select_source()
+    async def _manager(self, *, strict: bool = False) -> tuple[Any, Transmitter]:
+        source = self._select_source(strict=strict)
         transmitter = await self._select_transmitter()
 
-        capability = NetworkOperatorTetheringManager.get_tethering_capability_from_connection_profile(
-            source.native
-        )
-        if capability != TetheringCapability.ENABLED:
-            raise HotspotError(
-                f"Mobile Hotspot is unavailable for {source.model.name!r}: {_name(capability)}"
+        if strict:
+            capability = NetworkOperatorTetheringManager.get_tethering_capability_from_connection_profile(
+                source.native
             )
+            if capability != TetheringCapability.ENABLED:
+                raise HotspotError(
+                    f"Mobile Hotspot is unavailable for {source.model.name!r}: {_name(capability)}"
+                )
         manager = NetworkOperatorTetheringManager.create_from_connection_profile(
             source.native, transmitter.native
         )
@@ -155,7 +170,7 @@ class WindowsHotspotBackend:
     # -- operations -------------------------------------------------------
 
     async def _start(self) -> bool:
-        manager, _ = await self._manager()
+        manager, _ = await self._manager(strict=True)
         if manager.tethering_operational_state == TetheringOperationalState.ON:
             return False
 

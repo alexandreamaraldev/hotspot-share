@@ -198,3 +198,23 @@ def test_iphlpapi_errors_become_hotspot_errors(winrt) -> None:
 def test_get_network_adapters_against_real_iphlpapi() -> None:
     adapters = get_network_adapters()
     assert any(a.name == "Loopback Pseudo-Interface 1" or a.interface_type == 24 for a in adapters)
+
+
+def test_stop_works_after_source_loses_internet(winrt) -> None:
+    winrt.manager.tethering_operational_state = TetheringOperationalState.ON
+    winrt.tethering.get_tethering_capability_from_connection_profile.return_value = TetheringCapability.DISABLED_DUE_TO_UNKNOWN_CAUSE
+    assert make(source="home").stop() is True
+    assert selected(winrt)[0] == "Home"
+
+
+def test_stop_and_status_fall_back_when_source_is_gone(winrt) -> None:
+    winrt.manager.tethering_operational_state = TetheringOperationalState.ON
+    with patch.object(win.NetworkInformation, "get_internet_connection_profile", return_value=None):
+        assert make(source="unplugged iphone").status().active is True
+        assert make(source="unplugged iphone").stop() is True
+    assert selected(winrt)[0] == "Home"
+
+
+def test_start_still_rejects_missing_source(winrt) -> None:
+    with pytest.raises(HotspotError, match="not found"):
+        make(source="unplugged iphone").start()
