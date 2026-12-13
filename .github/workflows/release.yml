@@ -43,6 +43,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v10
         with:
+          version: "0.11.26"
           python-version: '3.11'
 
       - name: Check tag matches pyproject.toml version
