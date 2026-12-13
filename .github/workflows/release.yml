@@ -30,6 +30,7 @@ jobs:
     timeout-minutes: 20
     outputs:
       tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.rust }}
     defaults:
       run:
@@ -119,19 +120,69 @@ jobs:
             dist/hotspot-share.exe.sha256
           if-no-files-found: error
 
+  build-linux:
+    name: Build Linux executable
+    needs: build
+    if: needs.build.outputs.prerelease == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      # musl: one static binary that runs on any distribution.
+      - name: Build executable
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --locked --target x86_64-unknown-linux-musl
+          mkdir -p ../dist
+          cp target/x86_64-unknown-linux-musl/release/hotspot-share ../dist/hotspot-share-linux-x86_64
+
+      - name: Smoke test executable
+        working-directory: dist
+        env:
+          EXPECTED: hotspot-share ${{ needs.build.outputs.version }}
+        run: |
+          file hotspot-share-linux-x86_64
+          actual="$(./hotspot-share-linux-x86_64 --version)"
+          [ "$actual" = "$EXPECTED" ] || { echo "::error::expected '$EXPECTED', got '$actual'"; exit 1; }
+          ./hotspot-share-linux-x86_64 driver
+
+      - name: Checksum
+        working-directory: dist
+        run: sha256sum hotspot-share-linux-x86_64 > hotspot-share-linux-x86_64.sha256
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v7
+        with:
+          name: hotspot-share-linux
+          path: |
+            dist/hotspot-share-linux-x86_64
+            dist/hotspot-share-linux-x86_64.sha256
+          if-no-files-found: error
+
   release:
     name: Create GitHub Release
-    needs: build
+    needs: [build, build-linux]
+    if: always() && needs.build.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.build-linux.result)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
 
     steps:
-      - name: Download executable
+      - name: Download executables
         uses: actions/download-artifact@v8
         with:
-          name: hotspot-share-windows
+          pattern: hotspot-share-*
+          merge-multiple: true
           path: dist/
 
       - name: Create Release
@@ -144,6 +195,4 @@ jobs:
           prerelease: ${{ needs.build.outputs.prerelease == 'true' }}
           make_latest: ${{ needs.build.outputs.prerelease != 'true' }}
           fail_on_unmatched_files: true
-          files: |
-            dist/hotspot-share.exe
-            dist/hotspot-share.exe.sha256
+          files: dist/*
