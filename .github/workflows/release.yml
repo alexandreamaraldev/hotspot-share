@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to release (default: v<version in pyproject.toml>)'
+        description: 'Tag to release (default: v<version in pyproject.toml>; tags with a - build rust/ as a pre-release)'
         required: false
         type: string
 
@@ -30,6 +30,7 @@ jobs:
     timeout-minutes: 20
     outputs:
       tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.rust }}
     defaults:
       run:
         shell: bash
@@ -46,29 +47,55 @@ jobs:
           version: "0.11.26"
           python-version: '3.11'
 
-      - name: Check tag matches pyproject.toml version
+      # Pre-release tags (vX.Y.Z-alpha.N, -rc.N) ship the Rust port in rust/;
+      # plain tags ship the Python build until the port replaces it in 1.0.0.
+      - name: Check tag matches the project version
         id: version
         env:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
-          version="$(uv version --short)"
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             tag="$GITHUB_REF_NAME"
           else
-            tag="${INPUT_TAG:-v$version}"
+            tag="${INPUT_TAG:-v$(uv version --short)}"
+          fi
+          if [[ "$tag" == *-* ]]; then
+            rust=true
+            manifest=rust/Cargo.toml
+            version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' rust/Cargo.toml | head -n 1)"
+            fix="Bump [package].version in rust/Cargo.toml and run: cargo update -w --manifest-path rust/Cargo.toml"
+          else
+            rust=false
+            manifest=pyproject.toml
+            version="$(uv version --short)"
+            fix="Bump [project].version and run: uv lock && uv export -o requirements.txt"
           fi
           if [ "$tag" != "v$version" ]; then
-            echo "::error file=pyproject.toml::Tag $tag does not match project version $version. Bump [project].version and run: uv lock && uv export -o requirements.txt"
+            echo "::error file=$manifest::Tag $tag does not match project version $version. $fix"
             exit 1
           fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "rust=$rust"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies
+        if: steps.version.outputs.rust == 'false'
         run: uv sync --locked
 
       - name: Build executable
+        if: steps.version.outputs.rust == 'false'
         run: uv run pyinstaller --clean --noconfirm --onefile --icon NONE --copy-metadata hotspot-share --name hotspot-share src/hotspot.py
+
+      - name: Build executable (rust)
+        if: steps.version.outputs.rust == 'true'
+        working-directory: rust
+        run: |
+          rustup toolchain install
+          cargo build --release --locked
+          mkdir -p ../dist
+          cp target/release/hotspot-share.exe ../dist/
 
       - name: Smoke test executable
         env:
@@ -114,7 +141,8 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: hotspot-share ${{ needs.build.outputs.tag }}
           generate_release_notes: true
-          make_latest: true
+          prerelease: ${{ needs.build.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.build.outputs.prerelease != 'true' }}
           fail_on_unmatched_files: true
           files: |
             dist/hotspot-share.exe
