@@ -1,0 +1,40 @@
+//! Backend contract and selection for the current operating system.
+
+use crate::config::HotspotSettings;
+use crate::error::Result;
+use crate::models::{HotspotStatus, Source, Transmitter};
+
+/// Operations available on every supported operating system.
+pub trait HotspotBackend {
+    fn list_transmitters(&self) -> Result<Vec<Transmitter>>;
+    fn list_sources(&self) -> Result<Vec<Source>>;
+    /// Start the hotspot; `false` when it was already on.
+    fn start(&self) -> Result<bool>;
+    /// Stop the hotspot; `false` when it was already off.
+    fn stop(&self) -> Result<bool>;
+    fn status(&self) -> Result<HotspotStatus>;
+}
+
+/// Create the backend supported by the operating system this binary was built for.
+pub fn get_backend(settings: HotspotSettings) -> Result<Box<dyn HotspotBackend>> {
+    #[cfg(windows)]
+    {
+        use crate::platforms::windows::{WindowsHotspotBackend, winrt::WinRt};
+        Ok(Box::new(WindowsHotspotBackend::new(settings, WinRt)))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = settings;
+        Err(crate::error::Error::Hotspot(
+            "the linux backend is not ported to the rust build yet; use the python build for now"
+                .to_owned(),
+        ))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = settings;
+        Err(crate::error::Error::Hotspot(
+            "Unsupported operating system. hotspot-share supports Windows and Linux.".to_owned(),
+        ))
+    }
+}

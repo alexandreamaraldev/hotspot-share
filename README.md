@@ -211,10 +211,20 @@ uv export -o requirements.txt
 ### Rust port
 
 `rust/` is a rewrite in Rust that will replace the Python package and
-PyInstaller in 1.0.0. Until then the Python build is the one that ships, and
-the Rust binary only parses the command line and the settings: every command
-answers that it is not ported yet. It keeps the same commands, flags, `.env`
-keys and messages, so both builds can be compared side by side.
+PyInstaller in 1.0.0. It keeps the same commands, flags, `.env` keys and
+messages, so both builds can be compared side by side.
+
+| | Windows | Linux |
+|---|---|---|
+| `list`, `start`, `stop`, `status` | ported (WinRT and iphlpapi through the `windows` crate) | not yet |
+| phones in `list`, `driver` | not yet | not yet |
+
+Until 1.0.0 the stable release is still the Python build; the Rust one ships
+as GitHub pre-releases (`v1.0.0-alpha.N`, then `v1.0.0-rc.N`).
+
+The Windows logic in `platforms/windows/backend.rs` only talks to the system
+through the `Os` trait, implemented by `winrt.rs` with the real APIs and by
+fakes in the tests, so it is tested on every platform.
 
 ```bash
 cd rust
@@ -241,6 +251,11 @@ next to the executable.
 The release workflow runs the tests, refuses tags that don't match the
 `pyproject.toml` version, builds `hotspot-share.exe`, smoke-tests it, and
 publishes it with a SHA-256 checksum.
+
+Pre-release tags (with a `-`, e.g. `v1.0.0-alpha.1`) build the Rust port
+instead: bump `[package].version` in `rust/Cargo.toml` (then `cargo update -w`
+in `rust/`), commit and tag. They are published as GitHub pre-releases and
+never marked latest.
 
 ## Building
 

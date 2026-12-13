@@ -3,7 +3,10 @@
 //! The python package in `src/hotspot_share` is the reference implementation
 //! until the port reaches parity.
 
+pub mod backend;
 pub mod cli;
 pub mod config;
 pub mod error;
+pub mod models;
+pub mod platforms;
 pub mod selection;
