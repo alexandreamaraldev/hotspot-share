@@ -87,12 +87,13 @@ description or its GUID. A source matches the connection profile name, the
 adapter name, its GUID or, for a phone, the phone's name (see below). The
 source must have internet access.
 
-**Linux:** the transmitter is the device name (`wlan1`). NetworkManager's
-shared mode NATs through the default route, so the source must be the primary
-connection (the one marked `*`) and must not use the transmitter's device; to
-share another connection, give it a lower `ipv4.route-metric`. Starting the
-hotspot recreates the dedicated `hotspot-share` NetworkManager profile so
-changes to its SSID and password take effect.
+**Linux:** the transmitter is the device name (`wlan1`). The source must not
+use the transmitter's device. If the chosen source is not the current default
+route, the backend temporarily lowers its `ipv4.route-metric` via
+`Device.Reapply` while the hotspot is running, restoring it on `stop`. No
+elevated privileges beyond the normal NetworkManager polkit policy are needed.
+Starting the hotspot recreates the dedicated `hotspot-share` NetworkManager
+profile so changes to its SSID and password take effect.
 
 ## Sharing a phone's connection over USB
 
@@ -116,10 +117,10 @@ USB connection wins when both exist.
 Turn on **Personal Hotspot**, plug the iPhone in and tap **Trust**.
 
 - **Name:** the name you gave the phone, read from the phone through Apple's
-  background service (`127.0.0.1:27015`) and matched to its adapter by USB
-  serial number, so it also works with several iPhones plugged in. Nothing is
-  guessed: if a serial cannot be matched among several phones, the connection
-  keeps its Windows name. On Linux the label is shown but not the name.
+  background service (`127.0.0.1:27015` on Windows, `/var/run/usbmuxd` on
+  Linux) and matched to its adapter by USB serial number, so it also works
+  with several iPhones plugged in. Nothing is guessed: if a serial cannot be
+  matched among several phones, the connection keeps its OS-assigned name.
 - **Windows needs Apple's driver** (*Apple Mobile Device Support*, which creates
   the "Apple Mobile Device Ethernet" adapter). Without it the iPhone shows up
   only as a camera and no source appears. `hotspot-share driver` tells whether
