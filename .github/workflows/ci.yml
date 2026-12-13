@@ -114,6 +114,18 @@ jobs:
           echo "$output"
           grep -q "No Wi-Fi card found." <<< "$output"
 
+      # update/uninstall refuse development builds, so this one is optimised.
+      - name: Smoke test update and uninstall (linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --release
+          dir="$(mktemp -d)"
+          cp target/release/hotspot-share "$dir/"
+          "$dir/hotspot-share" update | tee /dev/stderr | grep -Eq "is up to date|^Updated"
+          echo "HOTSPOT_SSID=test" > "$dir/.env"
+          "$dir/hotspot-share" uninstall --yes
+          [ ! -e "$dir/hotspot-share" ] && [ -e "$dir/.env" ]
+
   lock:
     name: Lockfile and requirements.txt
     runs-on: ubuntu-latest
