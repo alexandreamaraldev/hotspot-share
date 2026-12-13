@@ -2,15 +2,17 @@
 name = "hotspot-share"
 version = "0.1.0"
 description = "Cross-platform CLI for sharing an internet connection through a Wi-Fi hotspot."
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "winrt-runtime>=4.2.1; sys_platform == 'win32'",
+    "jeepney>=0.9 ; sys_platform == 'linux'",
     "winrt-windows-devices-wifi>=4!10.0.28000.2957 ; sys_platform == 'win32'",
-    "winrt-windows-foundation>=4!10.0.28000.2957; sys_platform == 'win32'",
-    "winrt-windows-foundation-collections>=4!10.0.28000.2957; sys_platform == 'win32'",
-    "winrt-windows-networking-connectivity>=4!10.0.28000.2957; sys_platform == 'win32'",
-    "winrt-windows-networking-networkoperators>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-windows-networking-connectivity>=4!10.0.28000.2957 ; sys_platform == 'win32'",
+    "winrt-windows-networking-networkoperators>=4!10.0.28000.2957 ; sys_platform == 'win32'",
 ]
+
+[project.scripts]
+hotspot-share = "hotspot_share.cli:main"
 
 [dependency-groups]
 dev = [
@@ -24,3 +26,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/hotspot_share"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
