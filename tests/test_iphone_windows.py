@@ -222,6 +222,25 @@ def test_device_label_names_the_apple_adapter() -> None:
     assert ip.device_label("Realtek PCIe GbE Family Controller") is None
 
 
+def test_apple_usb_serial_reads_the_parent_device(monkeypatch) -> None:
+    from hotspot_share.platforms.windows import pnp
+
+    monkeypatch.setattr(pnp, "pnp_instance_id", lambda adapter: "USB\\VID_05AC&PID_12A8&MI_02\\9&1&0&0002")
+    parent = "USB\\VID_05AC&PID_12A8\\0000810100012D542E28801E"
+    monkeypatch.setattr(pnp, "parent_instance_id", lambda instance: parent)
+    assert pnp.apple_usb_serial("{x}") == "0000810100012D542E28801E"
+    monkeypatch.setattr(pnp, "parent_instance_id", lambda instance: "USB\\VID_0BDA&PID_8153\\000001")
+    assert pnp.apple_usb_serial("{x}") is None  # not an Apple device
+    monkeypatch.setattr(pnp, "parent_instance_id", lambda instance: "PCI\\VEN_8086&DEV_1\\4&1&0&00E0")
+    assert pnp.apple_usb_serial("{x}") is None
+
+
+def test_unknown_adapter_has_no_pnp_device() -> None:
+    from hotspot_share.platforms.windows import pnp
+
+    assert pnp.apple_usb_serial("{00000000-0000-0000-0000-000000000000}") is None
+
+
 def staged_store(tmp_path: Path, *packages: str) -> Path:
     for package in packages:
         (tmp_path / package).mkdir()

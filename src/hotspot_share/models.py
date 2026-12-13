@@ -24,6 +24,7 @@ class Source:
     connected: bool
     primary: bool = False
     device: str | None = None  # e.g. "iPhone", when the adapter is a known tethering device
+    device_name: str | None = None  # the name the owner gave that device, when it can be read
 
 
 @dataclass(frozen=True)

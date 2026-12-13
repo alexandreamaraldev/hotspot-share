@@ -72,7 +72,9 @@ def format_sources(sources: Sequence[Source]) -> list[str]:
         marker = "*" if source.primary else " "
         state = "connected" if source.connected else "disconnected"
         device = f" [{source.device}]" if source.device else ""
-        lines.append(f" {marker} {source.name}  via {source.adapter}{device}  ({state})  [{source.id}]")
+        lines.append(
+            f" {marker} {source.device_name or source.name}  via {source.adapter}{device}  ({state})  [{source.id}]"
+        )
     return lines
 
 

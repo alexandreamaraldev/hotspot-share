@@ -13,6 +13,7 @@ import plistlib
 import socket
 import struct
 from contextlib import closing
+from dataclasses import dataclass
 
 USBMUXD_ADDRESS = ("127.0.0.1", 27015)
 LOCKDOWN_PORT = 62078
@@ -22,6 +23,17 @@ MAX_NAME = 64
 CLIENT = {"ClientVersionString": "hotspot-share", "ProgName": "hotspot-share"}
 USBMUX_VERSION_PLIST = 1
 USBMUX_TYPE_PLIST = 8
+
+
+@dataclass(frozen=True)
+class Device:
+    serial: str  # normalized, see normalize_serial
+    name: str
+
+
+def normalize_serial(serial: str) -> str:
+    """Windows writes ``0000810100012D54...``, usbmuxd ``00008101-00012D54...``."""
+    return serial.replace("-", "").strip().upper()
 
 
 def _read(connection: socket.socket, size: int) -> bytes:
@@ -60,7 +72,7 @@ def clean(name: object) -> str | None:
     return name or None
 
 
-def device_name(device_id: int, address: tuple[str, int], timeout: float) -> str | None:
+def lookup_name(device_id: int, address: tuple[str, int], timeout: float) -> str | None:
     with closing(socket.create_connection(address, timeout=timeout)) as connection:
         reply = _mux(
             connection,
@@ -72,22 +84,24 @@ def device_name(device_id: int, address: tuple[str, int], timeout: float) -> str
         return clean(_lockdown(connection, {"Request": "GetValue", "Key": "DeviceName"}).get("Value"))
 
 
-def device_names(address: tuple[str, int] = USBMUXD_ADDRESS, timeout: float = TIMEOUT) -> list[str]:
-    """Names of the devices connected over USB; empty when usbmuxd is not running."""
+def connected_devices(address: tuple[str, int] = USBMUXD_ADDRESS, timeout: float = TIMEOUT) -> list[Device]:
+    """The devices connected over USB with their names; empty when usbmuxd is not running."""
     try:
         with closing(socket.create_connection(address, timeout=timeout)) as connection:
             devices = _mux(connection, {"MessageType": "ListDevices"}).get("DeviceList", [])
     except (OSError, EOFError, ValueError, struct.error, plistlib.InvalidFileException):
         return []
 
-    names = []
+    found = []
     for device in devices:
         try:
-            if device.get("Properties", {}).get("ConnectionType", "USB") != "USB":
+            properties = device.get("Properties", {})
+            if properties.get("ConnectionType", "USB") != "USB":
                 continue
-            name = device_name(device["DeviceID"], address, timeout)
+            name = lookup_name(device["DeviceID"], address, timeout)
+            serial = properties["SerialNumber"]
         except (OSError, EOFError, ValueError, KeyError, AttributeError, struct.error, plistlib.InvalidFileException):
             continue
-        if name:
-            names.append(name)
-    return names
+        if name and isinstance(serial, str):
+            found.append(Device(normalize_serial(serial), name))
+    return found

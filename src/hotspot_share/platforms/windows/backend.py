@@ -22,8 +22,8 @@ from ...config import HotspotSettings
 from ...errors import HotspotError
 from ... import usbmux
 from ...models import DriverStatus, HotspotStatus, Source, Transmitter
-from ...selection import find_one, normalize_guid
-from . import iphone, network
+from ...selection import find_one, fold, normalize_guid
+from . import iphone, network, pnp
 
 
 @dataclass(frozen=True)
@@ -96,10 +96,7 @@ class WindowsHotspotBackend:
         internet = NetworkInformation.get_internet_connection_profile()
         primary = _profile_key(internet) if internet is not None else None
 
-        phones = [info for info in names.values() if iphone.device_label(info.description)]
-        # With several phones there is no telling which adapter is which, so only
-        # a lone phone gets its name; otherwise the plain "iPhone" label stays.
-        phone_names = usbmux.device_names() if len(phones) == 1 else []
+        phones = _phone_names(names)
 
         candidates = []
         for profile in NetworkInformation.get_connection_profiles():
@@ -115,7 +112,8 @@ class WindowsHotspotBackend:
                 connected=profile.get_network_connectivity_level()
                 == NetworkConnectivityLevel.INTERNET_ACCESS,
                 primary=key == primary,
-                device=_device(info, phone_names) if info else None,
+                device=iphone.device_label(info.description) if info else None,
+                device_name=phones.get(guid),
             )
             candidates.append(_Candidate(model, profile))
         return candidates
@@ -133,7 +131,7 @@ class WindowsHotspotBackend:
         candidates = self._sources()
         if self.settings.source:
             try:
-                selected = find_one(
+                selected = _select_by_device_name(candidates, self.settings.source) or find_one(
                     candidates,
                     self.settings.source,
                     kind="Source",
@@ -231,11 +229,44 @@ def _driver_version() -> str | None:
         raise HotspotError(f"Cannot query Windows Installer: {error}") from error
 
 
-def _device(info: network.AdapterInfo, phone_names: list[str]) -> str | None:
-    label = iphone.device_label(info.description)
-    if label and len(phone_names) == 1:
-        return f'{label} "{phone_names[0]}"'
-    return label
+def _select_by_device_name(candidates: list[_Candidate], query: str) -> _Candidate | None:
+    """The phone called ``query``, preferred over a Wi-Fi profile that shares its name.
+
+    A phone's Personal Hotspot is named after the phone, so the saved Wi-Fi profile
+    and the USB connection often carry the same name; ``list`` shows that name for
+    the USB one, so that is the one asked for.
+    """
+    wanted = fold(query)
+    matches = [c for c in candidates if c.model.device_name and fold(c.model.device_name) == wanted]
+    if len(matches) > 1:
+        raise HotspotError(
+            f"Source {query!r} is ambiguous: " + ", ".join(f"{c.model.device_name} ({c.model.adapter})" for c in matches)
+        )
+    return matches[0] if matches else None
+
+
+def _phone_names(adapters: dict[str, network.AdapterInfo]) -> dict[str, str]:
+    """Name of the iPhone behind each Apple adapter, by adapter GUID.
+
+    The adapter and the phone share the USB serial: Windows has it in the parent
+    device of the adapter, usbmuxd reports it for every phone. A lone phone with
+    a lone adapter is paired even when the serial cannot be read.
+    """
+    apple = {guid: info for guid, info in adapters.items() if iphone.device_label(info.description)}
+    if not apple:
+        return {}
+    devices = usbmux.connected_devices()
+    by_serial = {device.serial: device.name for device in devices}
+
+    names = {}
+    for guid, info in apple.items():
+        serial = pnp.apple_usb_serial(info.id)
+        name = by_serial.get(usbmux.normalize_serial(serial)) if serial else None
+        if name:
+            names[guid] = name
+    if not names and len(apple) == 1 and len(devices) == 1:
+        names[next(iter(apple))] = devices[0].name
+    return names
 
 
 def _profile_key(profile) -> tuple[str, str] | None:

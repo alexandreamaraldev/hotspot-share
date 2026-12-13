@@ -71,31 +71,45 @@ def daemon():
     listener.close()
 
 
-def usb(device_id: int) -> dict:
-    return {"DeviceID": device_id, "Properties": {"ConnectionType": "USB"}}
+def usb(device_id: int, serial: str = "00008101-00012D542E28801E") -> dict:
+    return {"DeviceID": device_id, "Properties": {"ConnectionType": "USB", "SerialNumber": serial}}
 
 
 def test_reads_the_name_the_owner_gave_the_phone(daemon) -> None:
     address = daemon([usb(3)], {3: " -..- / ...- .. -.. . --- ..."})
-    assert usbmux.device_names(address, timeout=2) == ["-..- / ...- .. -.. . --- ..."]
+    assert usbmux.connected_devices(address, timeout=2) == [
+        usbmux.Device("0000810100012D542E28801E", "-..- / ...- .. -.. . --- ...")
+    ]
 
 
 def test_name_is_stripped_of_control_characters(daemon) -> None:
     address = daemon([usb(1)], {1: "\x1b[31mPedro\x07's\niPhone"})
-    assert usbmux.device_names(address, timeout=2) == ["[31mPedro'siPhone"]
+    assert [d.name for d in usbmux.connected_devices(address, timeout=2)] == ["[31mPedro'siPhone"]
+
+
+def test_each_phone_keeps_its_own_name(daemon) -> None:
+    address = daemon([usb(1, "AAAA-1111"), usb(2, "BBBB-2222")], {1: "Pedro", 2: "Ana"})
+    assert usbmux.connected_devices(address, timeout=2) == [
+        usbmux.Device("AAAA1111", "Pedro"),
+        usbmux.Device("BBBB2222", "Ana"),
+    ]
+
+
+def test_serials_compare_without_dashes_and_case() -> None:
+    assert usbmux.normalize_serial("00008101-00012d542e28801e") == "0000810100012D542E28801E"
 
 
 def test_network_devices_are_ignored(daemon) -> None:
     wifi = {"DeviceID": 9, "Properties": {"ConnectionType": "Network"}}
-    assert usbmux.device_names(daemon([wifi], {}), timeout=2) == []
+    assert usbmux.connected_devices(daemon([wifi], {}), timeout=2) == []
 
 
 def test_refused_connection_gives_no_name(daemon) -> None:
-    assert usbmux.device_names(daemon([usb(1)], {1: "x"}, connect_result=3), timeout=2) == []
+    assert usbmux.connected_devices(daemon([usb(1)], {1: "x"}, connect_result=3), timeout=2) == []
 
 
 def test_non_string_name_is_dropped(daemon) -> None:
-    assert usbmux.device_names(daemon([usb(1)], {1: 42}), timeout=2) == []
+    assert usbmux.connected_devices(daemon([usb(1)], {1: 42}), timeout=2) == []
 
 
 def test_no_daemon_means_no_names() -> None:
@@ -103,7 +117,7 @@ def test_no_daemon_means_no_names() -> None:
     probe.bind(("127.0.0.1", 0))
     address = probe.getsockname()
     probe.close()
-    assert usbmux.device_names(address, timeout=0.5) == []
+    assert usbmux.connected_devices(address, timeout=0.5) == []
 
 
 def test_clean_caps_the_length() -> None:

@@ -76,12 +76,21 @@ changes to its SSID and password take effect.
 
 To share an iPhone's connection over USB, turn on **Personal Hotspot** on the
 iPhone, plug it in and tap **Trust**. It then appears as a source in `list`.
-Windows names that connection `Ethernet` (or `Ethernet 2`, ...), so `list` marks it
-with `[iPhone]` when the adapter is Apple's. With one iPhone plugged in it also shows the name you gave
-the phone (`[iPhone "Pedro's iPhone"]`), read from the phone through Apple's
-background service on `127.0.0.1:27015`; if that is not running you just get
-`[iPhone]`. Pass `--source` the connection name as before (`Ethernet`), not the
-phone's name.
+Windows names that connection `Ethernet` (or `Ethernet 2`, ...), so `list` shows
+the name you gave the phone instead, with the adapter after `via` and `[iPhone]`
+marking Apple's adapter:
+
+```
+* Pedro's iPhone  via Ethernet [iPhone]  (connected)  [521b86ef-...]
+```
+
+The name is read from the phone through Apple's background service
+(`127.0.0.1:27015`) and matched to the adapter by USB serial number, so it also
+works with several phones plugged in. If the service is not running, or the
+serial cannot be matched, the line keeps the Windows name. `--source` accepts the
+phone's name, the connection name (`Ethernet`), the adapter name or its GUID. A
+phone's Wi-Fi hotspot profile usually has the same name as the phone; the USB
+connection wins.
 
 **Windows** needs Apple's driver (*Apple Mobile Device Support*, the
 "Apple Mobile Device Ethernet" adapter). Without it the iPhone shows up only as

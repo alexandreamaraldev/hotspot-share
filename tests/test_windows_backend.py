@@ -27,6 +27,7 @@ from hotspot_share.errors import HotspotError
 WIFI = "0f32332e-bbf1-4224-a3a7-c3157f45de75"
 WIFI2 = "11111111-2222-3333-4444-555555555555"
 USB = "c2e54dec-e50e-4ff9-8559-ed50176f8474"
+PHONE_SERIAL = "0000810100012D542E28801E"
 
 
 def adapter(guid: str):
@@ -80,7 +81,8 @@ def winrt():
     tethering.create_from_connection_profile.return_value = manager
 
     with patch.object(win.network, "adapters_by_guid", return_value=names), \
-         patch.object(win.usbmux, "device_names", return_value=["Pedro"]), \
+         patch.object(win.usbmux, "connected_devices", return_value=[win.usbmux.Device(PHONE_SERIAL, "Pedro")]), \
+         patch.object(win.pnp, "apple_usb_serial", return_value=PHONE_SERIAL), \
          patch.object(win.NetworkInformation, "get_internet_connection_profile", return_value=internet), \
          patch.object(win.NetworkInformation, "get_connection_profiles", return_value=profiles), \
          patch.object(win.WiFiAdapter, "find_all_adapters_async", return_value=AsyncResult(wifi)), \
@@ -109,8 +111,58 @@ def test_list_sources_skips_unbound_profiles(winrt) -> None:
     sources = make().list_sources()
     assert [(s.name, s.adapter, s.connected, s.primary, s.device) for s in sources] == [
         ("Home", "Wi-Fi", False, False, None),
-        ("iPhone", "Ethernet 3", True, True, 'iPhone "Pedro"'),
+        ("iPhone", "Ethernet 3", True, True, "iPhone"),
     ]
+    assert [s.device_name for s in sources] == [None, "Pedro"]
+
+
+def two_phones(winrt, ana_serial: str | None):
+    """A second Apple adapter next to the fixture's, with its own phone."""
+    ana = "99999999-8888-7777-6666-555555555555"
+    names = dict(win.network.adapters_by_guid())
+    names[ana] = AdapterInfo("{%s}" % ana.upper(), "Ethernet 4", "Apple Mobile Device Ethernet", 6, 4, 1)
+    serials = {"{%s}" % USB.upper(): PHONE_SERIAL, "{%s}" % ana.upper(): ana_serial}
+    winrt.profiles.append(profile("Ethernet 4", ana, NetworkConnectivityLevel.INTERNET_ACCESS))
+    return (
+        patch.object(win.network, "adapters_by_guid", return_value=names),
+        patch.object(win.pnp, "apple_usb_serial", side_effect=lambda adapter_id: serials[adapter_id]),
+        patch.object(
+            win.usbmux,
+            "connected_devices",
+            return_value=[win.usbmux.Device("ANA0001", "Ana"), win.usbmux.Device(PHONE_SERIAL, "Pedro")],
+        ),
+    )
+
+
+def test_each_adapter_gets_the_name_of_its_own_phone(winrt) -> None:
+    # usbmuxd lists Ana first, but the serials say which adapter is whose.
+    names, serial, devices = two_phones(winrt, "ANA0001")
+    with names, serial, devices:
+        named = {s.adapter: s.device_name for s in make().list_sources()}
+    assert named == {"Wi-Fi": None, "Ethernet 3": "Pedro", "Ethernet 4": "Ana"}
+
+
+def test_unmatched_serials_leave_the_name_out_with_several_phones(winrt) -> None:
+    names, serial, devices = two_phones(winrt, None)
+    with names, serial, devices:
+        named = {s.adapter: s.device_name for s in make().list_sources()}
+    assert named["Ethernet 4"] is None  # never guess between phones
+
+
+def test_lone_phone_is_paired_even_without_a_readable_serial(winrt) -> None:
+    with patch.object(win.pnp, "apple_usb_serial", return_value=None):
+        assert [s.device_name for s in make().list_sources()] == [None, "Pedro"]
+
+
+def test_source_can_be_chosen_by_the_phone_name(winrt) -> None:
+    winrt.profiles.append(profile("Pedro", WIFI, NetworkConnectivityLevel.NONE))  # its own Wi-Fi hotspot
+    make(source="pedro").start()
+    assert selected(winrt) == ("iPhone", WIFI)  # the USB connection, not the Wi-Fi profile
+
+
+def test_source_by_connection_name_still_works(winrt) -> None:
+    make(source="Ethernet 3").start()
+    assert selected(winrt) == ("iPhone", WIFI)
 
 
 def test_defaults_to_internet_profile_and_first_adapter(winrt) -> None:
