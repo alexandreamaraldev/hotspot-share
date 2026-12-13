@@ -8,7 +8,8 @@ use clap::{CommandFactory, Parser, ValueEnum};
 
 use crate::backend::{HotspotBackend, get_backend};
 use crate::config::{self, Overrides};
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::selfupdate;
 use std::io::Write;
 
 use crate::models::{DriverStatus, HotspotStatus, Source, Transmitter};
@@ -20,6 +21,10 @@ pub enum Command {
     Stop,
     Status,
     Driver,
+    /// Replace this program with the latest release from GitHub
+    Update,
+    /// Turn the hotspot off and remove this program
+    Uninstall,
 }
 
 #[derive(Debug, Parser)]
@@ -48,6 +53,14 @@ pub struct Cli {
     /// With 'driver --install': reinstall even if already installed
     #[arg(long, requires = "install")]
     pub force: bool,
+
+    /// With 'uninstall': do not ask (keeps .env unless --purge)
+    #[arg(short, long)]
+    pub yes: bool,
+
+    /// With 'uninstall': also delete .env (hotspot name and password)
+    #[arg(long)]
+    pub purge: bool,
 }
 
 impl Cli {
@@ -57,6 +70,12 @@ impl Cli {
             return Err(Cli::command().error(
                 ErrorKind::ArgumentConflict,
                 "--install and --force only apply to the 'driver' command",
+            ));
+        }
+        if self.command != Command::Uninstall && (self.yes || self.purge) {
+            return Err(Cli::command().error(
+                ErrorKind::ArgumentConflict,
+                "--yes and --purge only apply to the 'uninstall' command",
             ));
         }
         Ok(())
@@ -214,7 +233,48 @@ fn run_with_progress(
         Command::Start | Command::Status => format_status(&backend.status()?),
         Command::Stop if backend.stop()? => vec!["Hotspot off.".to_owned()],
         Command::Stop => vec!["Hotspot is already off.".to_owned()],
+        Command::Update | Command::Uninstall => unreachable!("handled before the backend"),
     })
+}
+
+/// `update`/`uninstall` act on the installed executable, never on a development build.
+fn installed_exe() -> Result<std::path::PathBuf> {
+    if cfg!(debug_assertions) {
+        return Err(Error::Hotspot(
+            "update and uninstall only work on a release build, not a development build."
+                .to_owned(),
+        ));
+    }
+    std::env::current_exe()
+        .map_err(|error| Error::Hotspot(format!("Cannot locate this program: {error}")))
+}
+
+fn self_update() -> Result<Vec<String>> {
+    let asset = selfupdate::ASSET.ok_or_else(|| {
+        Error::Hotspot("No release is built for this platform; update it from source.".to_owned())
+    })?;
+    let http = crate::http::system();
+    let exe = installed_exe()?;
+    selfupdate::update(&exe, env!("CARGO_PKG_VERSION"), asset, http.as_ref()).map(|line| vec![line])
+}
+
+fn self_uninstall(cli: &Cli) -> Result<Vec<String>> {
+    let exe = installed_exe()?;
+    let backend = config::load_settings(
+        false,
+        std::env::vars().collect::<HashMap<_, _>>(),
+        Some(&config::project_env_file()),
+        cli.overrides(),
+    )
+    .and_then(get_backend);
+    let mut system = selfupdate::System {
+        backend: backend.as_ref().ok().map(|backend| backend.as_ref()),
+    };
+    let options = selfupdate::Options {
+        yes: cli.yes,
+        purge: cli.purge,
+    };
+    selfupdate::uninstall(&exe, &config::project_env_file(), &options, &mut system)
 }
 
 pub fn main() -> ExitCode {
@@ -222,14 +282,23 @@ pub fn main() -> ExitCode {
     if let Err(error) = cli.validate() {
         error.exit();
     }
-    let result = config::load_settings(
-        cli.command == Command::Start,
-        std::env::vars().collect::<HashMap<_, _>>(),
-        Some(&config::project_env_file()),
-        cli.overrides(),
-    )
-    .and_then(get_backend)
-    .and_then(|backend| run(cli.command, cli.install, cli.force, backend.as_ref()));
+    if cfg!(all(windows, not(debug_assertions)))
+        && let Ok(exe) = std::env::current_exe()
+    {
+        selfupdate::remove_leftovers(&exe);
+    }
+    let result = match cli.command {
+        Command::Update => self_update(),
+        Command::Uninstall => self_uninstall(&cli),
+        _ => config::load_settings(
+            cli.command == Command::Start,
+            std::env::vars().collect::<HashMap<_, _>>(),
+            Some(&config::project_env_file()),
+            cli.overrides(),
+        )
+        .and_then(get_backend)
+        .and_then(|backend| run(cli.command, cli.install, cli.force, backend.as_ref())),
+    };
 
     match result {
         Ok(lines) => {

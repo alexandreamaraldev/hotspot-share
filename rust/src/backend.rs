@@ -18,6 +18,10 @@ pub trait HotspotBackend {
     /// Install the iPhone driver where the OS needs one; an optional note (e.g. reboot).
     fn install_driver(&self, force: bool, progress: &mut dyn FnMut(&str))
     -> Result<Option<String>>;
+    /// For `uninstall`: stop the hotspot and drop what the OS saved for it.
+    fn forget(&self) -> Result<()> {
+        self.stop().map(drop)
+    }
 }
 
 /// Create the backend supported by the operating system this binary was built for.

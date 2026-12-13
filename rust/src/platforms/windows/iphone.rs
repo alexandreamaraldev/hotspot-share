@@ -88,20 +88,7 @@ pub fn drivers_staged(store: &Path) -> bool {
 
 // -- download -----------------------------------------------------------------
 
-#[derive(Debug)]
-pub enum HttpError {
-    Status(u32),
-    Network(String),
-}
-
-pub trait Response {
-    fn content_length(&self) -> Option<u64>;
-    fn read(&mut self, buffer: &mut [u8]) -> std::result::Result<usize, HttpError>;
-}
-
-pub trait Http {
-    fn get(&self, url: &str) -> std::result::Result<Box<dyn Response>, HttpError>;
-}
+pub use crate::http::{Http, HttpError, Response};
 
 /// Deletes the file on drop unless [`Partial::keep`] is called.
 struct Partial(Option<PathBuf>);

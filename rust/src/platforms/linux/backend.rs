@@ -302,6 +302,14 @@ impl<N: NetworkManager, H: Host> HotspotBackend for LinuxHotspotBackend<N, H> {
         Ok(vec![self.host.iphone_status(), self.host.android_status()])
     }
 
+    fn forget(&self) -> Result<()> {
+        self.stop()?;
+        for path in self.nm.connections_named(CONNECTION_NAME)? {
+            self.nm.delete_connection(&path)?;
+        }
+        Ok(())
+    }
+
     fn install_driver(
         &self,
         _force: bool,
@@ -1018,6 +1026,21 @@ mod tests {
         assert_eq!(
             backend(&bus, FakeHost::default()).status().unwrap().clients,
             None
+        );
+    }
+
+    #[test]
+    fn forget_stops_and_deletes_the_saved_profile() {
+        let bus = bus();
+        backend(&bus, FakeHost::default()).start().unwrap();
+        backend(&bus, FakeHost::default()).forget().unwrap();
+        assert!(!backend(&bus, FakeHost::default()).status().unwrap().active);
+        assert!(
+            bus.0
+                .borrow()
+                .connections
+                .values()
+                .all(|s| id_of(s) != CONNECTION_NAME)
         );
     }
 

@@ -62,9 +62,35 @@ netlink to count clients.
 | `status` | State, SSID, transmitter and connected clients (default command) |
 | `driver` | Is what a phone needs to tether over USB present? (iPhone and Android) |
 | `driver --install` | Windows: download and install Apple's iPhone driver (`--force` reinstalls) |
+| `update` | Replace the program with the latest GitHub release (1.0.0 and later) |
+| `uninstall` | Turn the hotspot off and remove the program (1.0.0 and later) |
 
 Also `--version` and `--help`. `list`, `status`, `stop` and `driver` work
 without a `.env`; only `start` needs `HOTSPOT_SSID` and `HOTSPOT_PASSWORD`.
+
+## Updating and uninstalling
+
+`hotspot-share update` asks GitHub for the latest release, downloads the
+executable built for your system (`hotspot-share.exe`, or
+`hotspot-share-linux-x86_64`), checks it against the `.sha256` published
+with it and swaps it in. It never installs an older or equal version. On
+Linux it downloads with `curl`; in a root-owned folder such as
+`/usr/local/bin` run it with `sudo`.
+
+`hotspot-share uninstall` asks before removing the program, then turns the
+hotspot off (on Linux it also deletes the `hotspot-share` profile saved in
+NetworkManager). The `.env` next to it, which holds the hotspot name and
+password, is deleted only if you say yes:
+
+```bash
+hotspot-share uninstall          # asks twice: the program, then .env
+hotspot-share uninstall --yes    # no questions, keeps .env
+hotspot-share uninstall --yes --purge   # no questions, deletes .env too
+```
+
+Apple's iPhone driver is not removed (other programs may use it): remove
+it from Settings > Apps > Installed apps. A copy installed with winget is
+left to winget: use `winget upgrade` / `winget uninstall` instead.
 
 ## Choosing the transmitter and the source
 
