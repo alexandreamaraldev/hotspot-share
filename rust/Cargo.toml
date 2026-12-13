@@ -1,0 +1,15 @@
+[package]
+name = "hotspot-share"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Share an internet connection through a Wi-Fi hotspot."
+publish = false
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

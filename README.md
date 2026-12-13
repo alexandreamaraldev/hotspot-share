@@ -208,6 +208,25 @@ uv lock
 uv export -o requirements.txt
 ```
 
+### Rust port
+
+`rust/` is a rewrite in Rust that will replace the Python package and
+PyInstaller in 1.0.0. Until then the Python build is the one that ships, and
+the Rust binary only parses the command line and the settings: every command
+answers that it is not ported yet. It keeps the same commands, flags, `.env`
+keys and messages, so both builds can be compared side by side.
+
+```bash
+cd rust
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo run -- list
+```
+
+The toolchain is pinned in `rust/rust-toolchain.toml`; rustup installs it on
+first use. Debug builds read the repository's `.env`, release builds the one
+next to the executable.
+
 ## Releasing
 
 1. Bump `[project].version` in `pyproject.toml`, then run `uv lock` and
