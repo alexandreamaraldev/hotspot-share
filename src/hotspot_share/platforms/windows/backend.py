@@ -1,73 +1,163 @@
-"""Windows Mobile Hotspot backend."""
+"""Manage Windows Mobile Hotspot through the Windows Runtime API."""
+
+from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
+from typing import Any
 
-from winrt.windows.networking.connectivity import NetworkInformation
+from winrt.windows.devices.wifi import WiFiAdapter
+from winrt.windows.networking.connectivity import NetworkConnectivityLevel, NetworkInformation
 from winrt.windows.networking.networkoperators import (
     NetworkOperatorTetheringAccessPointConfiguration,
     NetworkOperatorTetheringManager,
+    TetheringCapability,
     TetheringOperationalState,
+    TetheringOperationStatus,
     TetheringWiFiBand,
 )
 
-from . import adapters, connection, tethering
-from ...backends import HotspotError
 from ...config import HotspotSettings
+from ...errors import HotspotError
+from ...models import HotspotStatus, Source, Transmitter
+from ...selection import find_one, normalize_guid
+from . import network
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    """A platform-neutral model paired with the WinRT object it describes."""
+
+    model: Any
+    native: Any
 
 
 class WindowsHotspotBackend:
-    """Manage Mobile Hotspot through the Windows Runtime API."""
+    """``source`` selects the ConnectionProfile, ``interface`` the target WiFiAdapter."""
 
     def __init__(self, settings: HotspotSettings) -> None:
         self.settings = settings
 
-    async def _manager(self):
-        profile = connection.get_internet_connection_profile()
+    # -- public API -------------------------------------------------------
 
-        if profile is None:
-            raise HotspotError("No internet connection profile found.")
+    def list_transmitters(self) -> list[Transmitter]:
+        return [candidate.model for candidate in asyncio.run(self._transmitters())]
 
-        wifi_adapters = await adapters.list_wifi_adapters()
+    def list_sources(self) -> list[Source]:
+        return [candidate.model for candidate in self._sources()]
 
-        if not wifi_adapters:
-            raise HotspotError("No Wi-Fi adapters found.")
+    def start(self) -> bool:
+        return asyncio.run(self._start())
 
-        selected = None
-        
-        if self.settings.interface:
-            network_adapters = adapters.get_network_adapters()
+    def stop(self) -> bool:
+        return asyncio.run(self._stop())
 
-            selected = next(
-                (
-                    adapter
-                    for adapter in wifi_adapters
-                    if any(
-                        network["name"].casefold() == self.settings.interface.casefold()
-                        and adapters._normalize_adapter_id(network["id"])
-                        == adapters._normalize_adapter_id(
-                            str(adapter.network_adapter.network_adapter_id)
-                        )
-                        for network in network_adapters
-                    )
-                ),
-                None,
+    def status(self) -> HotspotStatus:
+        return asyncio.run(self._status())
+
+    # -- discovery --------------------------------------------------------
+
+    @staticmethod
+    def _adapter_names() -> dict[str, network.AdapterInfo]:
+        try:
+            return network.adapters_by_guid()
+        except OSError as error:
+            raise HotspotError(f"GetAdaptersAddresses failed: {error}") from error
+
+    async def _transmitters(self) -> list[_Candidate]:
+        names = self._adapter_names()
+        candidates = []
+        for wifi in await WiFiAdapter.find_all_adapters_async():
+            guid = normalize_guid(str(wifi.network_adapter.network_adapter_id))
+            info = names.get(guid)
+            model = Transmitter(
+                name=info.name if info else guid,
+                description=info.description if info else "",
+                id=guid,
             )
+            candidates.append(_Candidate(model, wifi.network_adapter))
+        return candidates
 
-            if selected is None:
-                raise HotspotError(
-                    f"Wi-Fi adapter {self.settings.interface!r} not found."
-                )
-        
+    def _sources(self) -> list[_Candidate]:
+        names = self._adapter_names()
+        internet = NetworkInformation.get_internet_connection_profile()
+        primary = _profile_key(internet) if internet is not None else None
+
+        candidates = []
+        for profile in NetworkInformation.get_connection_profiles():
+            key = _profile_key(profile)
+            if key is None:
+                continue  # stale profile without a bound adapter
+            guid = key[1]
+            info = names.get(guid)
+            model = Source(
+                name=profile.profile_name,
+                adapter=info.name if info else guid,
+                id=guid,
+                connected=profile.get_network_connectivity_level()
+                == NetworkConnectivityLevel.INTERNET_ACCESS,
+                primary=key == primary,
+            )
+            candidates.append(_Candidate(model, profile))
+        return candidates
+
+    # -- selection --------------------------------------------------------
+
+    def _select_source(self) -> _Candidate:
+        candidates = self._sources()
+        if self.settings.source:
+            selected = find_one(
+                candidates,
+                self.settings.source,
+                kind="Source",
+                keys=lambda c: (c.model.name, c.model.adapter, c.model.id),
+                label=lambda c: f"{c.model.name} ({c.model.adapter})",
+            )
+            if not selected.model.connected:
+                raise HotspotError(f"Source {selected.model.name!r} has no internet access.")
+            return selected
+
+        selected = next((c for c in candidates if c.model.primary), None)
         if selected is None:
-            selected = wifi_adapters[0]
+            raise HotspotError("No internet connection found to share. Pass --source.")
+        return selected
 
-        return tethering.create_tethering_manager(profile, selected.network_adapter)
+    async def _select_transmitter(self) -> _Candidate:
+        candidates = await self._transmitters()
+        if not candidates:
+            raise HotspotError("No Wi-Fi adapters found.")
+        if not self.settings.interface:
+            return candidates[0]
+        return find_one(
+            candidates,
+            self.settings.interface,
+            kind="Wi-Fi adapter",
+            keys=lambda c: (c.model.name, c.model.description, c.model.id),
+            label=lambda c: c.model.name,
+        )
 
-    async def _start(self) -> None:
-        manager = await self._manager()
+    async def _manager(self) -> tuple[Any, Transmitter]:
+        source = self._select_source()
+        transmitter = await self._select_transmitter()
+
+        capability = NetworkOperatorTetheringManager.get_tethering_capability_from_connection_profile(
+            source.native
+        )
+        if capability != TetheringCapability.ENABLED:
+            raise HotspotError(
+                f"Mobile Hotspot is unavailable for {source.model.name!r}: {_name(capability)}"
+            )
+        manager = NetworkOperatorTetheringManager.create_from_connection_profile(
+            source.native, transmitter.native
+        )
+        return manager, transmitter.model
+
+    # -- operations -------------------------------------------------------
+
+    async def _start(self) -> bool:
+        manager, _ = await self._manager()
         if manager.tethering_operational_state == TetheringOperationalState.ON:
-            print("Hotspot is already on.")
-            return
+            return False
 
         configuration = NetworkOperatorTetheringAccessPointConfiguration()
         configuration.ssid = self.settings.ssid or ""
@@ -76,40 +166,41 @@ class WindowsHotspotBackend:
         configuration.band = TetheringWiFiBand.TWO_POINT_FOUR_GIGAHERTZ
         await manager.configure_access_point_async(configuration)
 
-        result = await manager.start_tethering_async()
-        if result.status != 0:
-            raise HotspotError(
-                f"Failed to start the hotspot: {result.status} "
-                f"{result.additional_error_message or ''}".strip()
-            )
-        print(f"Hotspot on: {self.settings.ssid} (2.4 GHz)")
+        _check(await manager.start_tethering_async(), "start")
+        return True
 
-    async def _stop(self) -> None:
-        manager = await self._manager()
-        result = await manager.stop_tethering_async()
-        if result.status != 0:
-            raise HotspotError(
-                f"Failed to stop the hotspot: {result.status} "
-                f"{result.additional_error_message or ''}".strip()
-            )
-        print("Hotspot off.")
+    async def _stop(self) -> bool:
+        manager, _ = await self._manager()
+        if manager.tethering_operational_state == TetheringOperationalState.OFF:
+            return False
+        _check(await manager.stop_tethering_async(), "stop")
+        return True
 
-        # Parada do hotspot.
-    async def _status(self):
-        manager = await self._manager()
+    async def _status(self) -> HotspotStatus:
+        manager, transmitter = await self._manager()
+        if manager.tethering_operational_state != TetheringOperationalState.ON:
+            return HotspotStatus(active=False)
+        return HotspotStatus(
+            active=True,
+            ssid=manager.get_current_access_point_configuration().ssid,
+            transmitter=transmitter.name,
+            clients=manager.client_count,
+            max_clients=manager.max_client_count,
+        )
 
-        print(f"State: {manager.tethering_operational_state.name}")
-        print(f"Connected clients: {manager.client_count} / {manager.max_client_count}")
-    
-    def start(self) -> None:
-        asyncio.run(self._start())
 
-    def stop(self) -> None:
-        asyncio.run(self._stop())
-        
-    def list_cards(self) -> None:
-        """List available Wi-Fi adapters."""
-        asyncio.run(adapters._list_cards())
-        
-    def status(self) -> None:
-        asyncio.run(self._status())
+def _profile_key(profile) -> tuple[str, str] | None:
+    adapter = profile.network_adapter
+    if adapter is None:
+        return None
+    return profile.profile_name, normalize_guid(str(adapter.network_adapter_id))
+
+
+def _name(value) -> str:
+    return getattr(value, "name", str(value))
+
+
+def _check(result, action: str) -> None:
+    if result.status != TetheringOperationStatus.SUCCESS:
+        detail = result.additional_error_message or ""
+        raise HotspotError(f"Failed to {action} the hotspot: {_name(result.status)} {detail}".strip())

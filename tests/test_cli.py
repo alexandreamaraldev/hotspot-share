@@ -1,46 +1,130 @@
-"""CLI tests that avoid interacting with Wi-Fi hardware."""
-
 from __future__ import annotations
 
-import unittest
 from unittest.mock import patch
 
-from hotspot_share import cli
+import pytest
+
+from hotspot_share import __version__, cli
+from hotspot_share.backends import get_backend
 from hotspot_share.config import HotspotSettings
+from hotspot_share.errors import HotspotError
+from hotspot_share.models import HotspotStatus, Source, Transmitter
 
 
 class FakeBackend:
-    def __init__(self) -> None:
-        self.called: str | None = None
+    def __init__(self, *, active: bool = False) -> None:
+        self.active = active
+        self.calls: list[str] = []
 
-    def list_cards(self) -> None:
-        self.called = "list"
+    def list_transmitters(self):
+        self.calls.append("list_transmitters")
+        return [Transmitter("Wi-Fi", "Intel", "guid-1")]
 
-    def start(self) -> None:
-        self.called = "start"
+    def list_sources(self):
+        self.calls.append("list_sources")
+        return [
+            Source("Ethernet 3", "Ethernet 3", "guid-2", connected=True, primary=True),
+            Source("Home", "Wi-Fi", "guid-1", connected=False),
+        ]
 
-    def stop(self) -> None:
-        self.called = "stop"
+    def start(self) -> bool:
+        self.calls.append("start")
+        was_active, self.active = self.active, True
+        return not was_active
 
-    def status(self) -> None:
-        self.called = "status"
+    def stop(self) -> bool:
+        self.calls.append("stop")
+        was_active, self.active = self.active, False
+        return was_active
+
+    def status(self) -> HotspotStatus:
+        self.calls.append("status")
+        if not self.active:
+            return HotspotStatus(active=False)
+        return HotspotStatus(True, ssid="Demo", transmitter="Wi-Fi", clients=1, max_clients=8)
 
 
-class CliTests(unittest.TestCase):
-    def test_list_does_not_require_credentials(self) -> None:
-        backend = FakeBackend()
-        with patch.object(cli, "load_settings", return_value=HotspotSettings(None, None, None)) as load:
-            with patch.object(cli, "get_backend", return_value=backend):
-                cli.main(["list"])
+def invoke(argv, backend, capsys, settings=HotspotSettings("Demo", "password")):
+    with patch.object(cli, "load_settings", return_value=settings) as load, \
+         patch.object(cli, "get_backend", return_value=backend):
+        cli.main(argv)
+    return load, capsys.readouterr().out
 
-        load.assert_called_once_with(require_credentials=False)
-        self.assertEqual(backend.called, "list")
 
-    def test_start_requires_credentials(self) -> None:
-        backend = FakeBackend()
-        with patch.object(cli, "load_settings", return_value=HotspotSettings("Demo", "password", None)) as load:
-            with patch.object(cli, "get_backend", return_value=backend):
-                cli.main(["start"])
+def test_list_does_not_require_credentials(capsys) -> None:
+    load, out = invoke(["list"], FakeBackend(), capsys)
 
-        load.assert_called_once_with(require_credentials=True)
-        self.assertEqual(backend.called, "start")
+    load.assert_called_once_with(require_credentials=False, overrides={"interface": None, "source": None})
+    assert "* Wi-Fi  Intel  [guid-1]" in out
+    assert "* Ethernet 3  via Ethernet 3  (connected)" in out
+    assert "   Home  via Wi-Fi  (disconnected)" in out
+
+
+def test_start_requires_credentials_and_forwards_selection(capsys) -> None:
+    load, out = invoke(["start", "--interface", "wlan1", "-s", "usb0"], FakeBackend(), capsys)
+
+    load.assert_called_once_with(require_credentials=True, overrides={"interface": "wlan1", "source": "usb0"})
+    assert out.splitlines() == ["State: ON", "SSID: Demo", "Transmitter: Wi-Fi", "Connected clients: 1 / 8"]
+
+
+def test_start_when_already_on(capsys) -> None:
+    _, out = invoke(["start"], FakeBackend(active=True), capsys)
+    assert out == "Hotspot is already on.\n"
+
+
+@pytest.mark.parametrize(("active", "message"), [(True, "Hotspot off."), (False, "Hotspot is already off.")])
+def test_stop(capsys, active: bool, message: str) -> None:
+    _, out = invoke(["stop"], FakeBackend(active=active), capsys)
+    assert out == f"{message}\n"
+
+
+def test_status_is_default_command(capsys) -> None:
+    backend = FakeBackend()
+    _, out = invoke([], backend, capsys)
+    assert backend.calls == ["status"]
+    assert out == "State: OFF\n"
+
+
+def test_backend_errors_exit_with_status_1(capsys) -> None:
+    backend = FakeBackend()
+    backend.status = lambda: (_ for _ in ()).throw(HotspotError("boom"))
+    with pytest.raises(SystemExit) as exit_info:
+        invoke(["status"], backend, capsys)
+    assert exit_info.value.code == 1
+    assert capsys.readouterr().err == "error: boom\n"
+
+
+def test_configuration_errors_exit_with_status_1(capsys) -> None:
+    with patch.object(cli, "load_settings", side_effect=cli.ConfigurationError("missing")):
+        with pytest.raises(SystemExit) as exit_info:
+            cli.main(["start"])
+    assert exit_info.value.code == 1
+    assert capsys.readouterr().err == "error: missing\n"
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (HotspotStatus(True, clients=None), "Connected clients: unavailable"),
+        (HotspotStatus(True, clients=3), "Connected clients: 3"),
+        (HotspotStatus(True, clients=3, max_clients=8), "Connected clients: 3 / 8"),
+    ],
+)
+def test_format_status_clients(status: HotspotStatus, expected: str) -> None:
+    assert cli.format_status(status)[-1] == expected
+
+
+def test_empty_lists_are_explicit() -> None:
+    assert cli.format_transmitters([])[-1] == "  none found"
+    assert cli.format_sources([])[-1] == "  none found"
+
+
+def test_version_flag(capsys) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["--version"])
+    assert capsys.readouterr().out.strip() == f"hotspot-share {__version__}"
+
+
+def test_unknown_platform_is_rejected() -> None:
+    with pytest.raises(HotspotError, match="Unsupported"):
+        get_backend(HotspotSettings(), platform="darwin")

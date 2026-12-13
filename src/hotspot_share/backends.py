@@ -1,4 +1,4 @@
-"""Backend selection shared by the command-line interface."""
+"""Backend contract and selection for the current operating system."""
 
 from __future__ import annotations
 
@@ -6,32 +6,38 @@ import sys
 from typing import Protocol
 
 from .config import HotspotSettings
+from .errors import HotspotError
+from .models import HotspotStatus, Source, Transmitter
 
-
-class HotspotError(RuntimeError):
-    """Raised when the operating system cannot manage the hotspot."""
+__all__ = ["HotspotBackend", "HotspotError", "get_backend"]
 
 
 class HotspotBackend(Protocol):
     """Operations available on every supported operating system."""
 
-    def list_cards(self) -> None: ...
+    def list_transmitters(self) -> list[Transmitter]: ...
 
-    def start(self) -> None: ...
+    def list_sources(self) -> list[Source]: ...
 
-    def stop(self) -> None: ...
+    def start(self) -> bool:
+        """Start the hotspot; return ``False`` when it was already on."""
+        ...
 
-    def status(self) -> None: ...
+    def stop(self) -> bool:
+        """Stop the hotspot; return ``False`` when it was already off."""
+        ...
+
+    def status(self) -> HotspotStatus: ...
 
 
-def get_backend(settings: HotspotSettings) -> HotspotBackend:
-    """Create the backend supported by the current operating system."""
-    if sys.platform == "win32":
+def get_backend(settings: HotspotSettings, platform: str = sys.platform) -> HotspotBackend:
+    """Create the backend supported by ``platform``."""
+    if platform == "win32":
         from .platforms.windows import WindowsHotspotBackend
 
         return WindowsHotspotBackend(settings)
-    if sys.platform.startswith("linux"):
-        from .platforms.linux.backend import LinuxHotspotBackend
+    if platform.startswith("linux"):
+        from .platforms.linux import LinuxHotspotBackend
 
         return LinuxHotspotBackend(settings)
     raise HotspotError("Unsupported operating system. hotspot-share supports Windows and Linux.")

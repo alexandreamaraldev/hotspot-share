@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import os
+import sys
+from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass
 from pathlib import Path
-import sys
-import sys
-from typing import Mapping
 
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 63
@@ -22,16 +21,18 @@ class ConfigurationError(ValueError):
 class HotspotSettings:
     """User-configurable hotspot values.
 
-    Credentials are optional for non-mutating commands such as ``list`` and
-    ``status``. They are required only when starting a hotspot.
+    ``interface`` is the transmitter (Wi-Fi adapter broadcasting the hotspot) and
+    ``source`` the receiver (upstream connection being shared). Both default to
+    the operating system's choice. Credentials are only required by ``start``.
     """
 
-    ssid: str | None
-    password: str | None
-    interface: str | None
+    ssid: str | None = None
+    password: str | None = None
+    interface: str | None = None
+    source: str | None = None
 
 
-def load_env(path: Path, environment: dict[str, str] | None = None) -> None:
+def load_env(path: Path, environment: MutableMapping[str, str] | None = None) -> None:
     """Load simple ``KEY=value`` entries without replacing existing variables."""
     target = os.environ if environment is None else environment
     try:
@@ -48,9 +49,8 @@ def load_env(path: Path, environment: dict[str, str] | None = None) -> None:
 
 
 def project_env_file() -> Path:
+    """Locate ``.env``: next to the executable when frozen, else the repository root."""
     if getattr(sys, "frozen", False):
-        # When running as a PyInstaller bundle, the .env file is in the same
-        # directory as the executable.
         return Path(sys.executable).parent / ".env"
     return Path(__file__).resolve().parents[2] / ".env"
 
@@ -60,21 +60,29 @@ def load_settings(
     require_credentials: bool,
     environment: Mapping[str, str] | None = None,
     env_file: Path | None = None,
+    overrides: Mapping[str, str | None] | None = None,
 ) -> HotspotSettings:
-    """Read settings and validate credentials only for commands that need them."""
+    """Read settings, apply non-empty ``overrides`` and validate when required."""
     if environment is None:
-        loaded_environment = os.environ
-        load_env(env_file or project_env_file(), loaded_environment)
+        values: MutableMapping[str, str] = os.environ
+        load_env(env_file or project_env_file(), values)
     else:
-        loaded_environment = dict(environment)
+        values = dict(environment)
         if env_file is not None:
-            load_env(env_file, loaded_environment)
+            load_env(env_file, values)
 
-    settings = HotspotSettings(
-        ssid=loaded_environment.get("HOTSPOT_SSID"),
-        password=loaded_environment.get("HOTSPOT_PASSWORD"),
-        interface=loaded_environment.get("HOTSPOT_INTERFACE"),
-    )
+    def read(name: str) -> str | None:
+        return values.get(name) or None
+
+    fields = {
+        "ssid": read("HOTSPOT_SSID"),
+        "password": read("HOTSPOT_PASSWORD"),
+        "interface": read("HOTSPOT_INTERFACE"),
+        "source": read("HOTSPOT_SOURCE"),
+    }
+    fields.update({key: value for key, value in (overrides or {}).items() if value})
+    settings = HotspotSettings(**fields)
+
     if require_credentials:
         validate_credentials(settings)
     return settings
@@ -84,13 +92,14 @@ def validate_credentials(settings: HotspotSettings) -> None:
     """Validate values shared by the Windows and NetworkManager backends."""
     if not settings.ssid or not settings.password:
         raise ConfigurationError(
-            "Set HOTSPOT_SSID and HOTSPOT_PASSWORD in .env "
-            "(copy .env.example first)."
+            "Set HOTSPOT_SSID and HOTSPOT_PASSWORD in .env (copy .env.example first)."
         )
     if len(settings.ssid.encode("utf-8")) > MAX_SSID_BYTES:
-        raise ConfigurationError("HOTSPOT_SSID must be at most 32 UTF-8 bytes long.")
+        raise ConfigurationError(f"HOTSPOT_SSID must be at most {MAX_SSID_BYTES} UTF-8 bytes long.")
     if not MIN_PASSWORD_LENGTH <= len(settings.password) <= MAX_PASSWORD_LENGTH:
         raise ConfigurationError(
             f"HOTSPOT_PASSWORD must be between {MIN_PASSWORD_LENGTH} and "
             f"{MAX_PASSWORD_LENGTH} characters long."
         )
+    if not settings.password.isascii():
+        raise ConfigurationError("HOTSPOT_PASSWORD must contain only ASCII characters (WPA2-PSK).")
