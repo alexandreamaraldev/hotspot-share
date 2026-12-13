@@ -13,9 +13,12 @@ use ::windows::Networking::NetworkOperators::{
 use ::windows::core::{GUID, HSTRING};
 
 use super::backend::{AdapterInfo, Manager, OperationResult, Os, Profile, TetheringState};
-use super::network;
+use super::pnp::Cfgmgr;
+use super::{iphone, native, network, phones};
 use crate::error::{Error, Result};
+use crate::models::{DriverStatus, Phone};
 use crate::selection::normalize_guid;
+use crate::usbmux;
 
 impl From<::windows::core::Error> for Error {
     fn from(error: ::windows::core::Error) -> Self {
@@ -89,6 +92,31 @@ impl Os for WinRt {
                 guid,
             )
         }))
+    }
+
+    fn phones(&self, adapters: &HashMap<String, AdapterInfo>) -> Result<HashMap<String, Phone>> {
+        Ok(phones::identify(
+            adapters,
+            &Cfgmgr,
+            usbmux::connected_devices,
+        ))
+    }
+
+    fn iphone_driver_version(&self) -> Result<Option<String>> {
+        native::installed_version()
+    }
+
+    fn android_status(&self, adapters: &HashMap<String, AdapterInfo>) -> DriverStatus {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        phones::android_status(adapters, std::path::Path::new(&root), &Cfgmgr)
+    }
+
+    fn install_iphone_driver(
+        &self,
+        force: bool,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Option<String>> {
+        iphone::install(force, progress, &native::NativeSteps)
     }
 
     fn capability(&self, profile: &ConnectionProfile) -> Result<i32> {

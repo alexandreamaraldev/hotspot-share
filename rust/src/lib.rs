@@ -8,5 +8,7 @@ pub mod cli;
 pub mod config;
 pub mod error;
 pub mod models;
+pub mod phones;
 pub mod platforms;
 pub mod selection;
+pub mod usbmux;

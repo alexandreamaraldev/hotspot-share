@@ -52,3 +52,15 @@ pub struct HotspotStatus {
     pub clients: Option<u32>,
     pub max_clients: Option<u32>,
 }
+
+/// Whether what a phone needs to tether over USB is present (`device` says which phone).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriverStatus {
+    pub installed: bool,
+    pub name: String,
+    pub version: Option<String>,
+    pub hints: Vec<String>,
+    pub device: PhoneKind,
+    /// e.g. the phones currently connected.
+    pub detail: Option<String>,
+}

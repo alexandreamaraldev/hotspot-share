@@ -217,14 +217,21 @@ messages, so both builds can be compared side by side.
 | | Windows | Linux |
 |---|---|---|
 | `list`, `start`, `stop`, `status` | ported (WinRT and iphlpapi through the `windows` crate) | not yet |
-| phones in `list`, `driver` | not yet | not yet |
+| phones in `list`, `driver` | ported (cfgmgr32, msi.dll, wintrust, WinHTTP, UAC) | not yet |
 
 Until 1.0.0 the stable release is still the Python build; the Rust one ships
 as GitHub pre-releases (`v1.0.0-alpha.N`, then `v1.0.0-rc.N`).
 
 The Windows logic in `platforms/windows/backend.rs` only talks to the system
 through the `Os` trait, implemented by `winrt.rs` with the real APIs and by
-fakes in the tests, so it is tested on every platform.
+fakes in the tests, so it is tested on every platform. The iPhone installer
+works the same way (`iphone.rs` against the `Http` and `Steps` traits,
+`native.rs` for the real calls). One test downloads the real installer from
+Apple and checks its hash and signature; it is skipped unless asked for:
+
+```bash
+cargo test -- --ignored real_driver
+```
 
 ```bash
 cd rust

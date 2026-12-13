@@ -8,8 +8,10 @@ use clap::{CommandFactory, Parser, ValueEnum};
 
 use crate::backend::{HotspotBackend, get_backend};
 use crate::config::{self, Overrides};
-use crate::error::{Error, Result};
-use crate::models::{HotspotStatus, Source, Transmitter};
+use crate::error::Result;
+use std::io::Write;
+
+use crate::models::{DriverStatus, HotspotStatus, Source, Transmitter};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Command {
@@ -144,14 +146,62 @@ pub fn format_status(status: &HotspotStatus) -> Vec<String> {
     lines
 }
 
+pub fn format_driver(status: &DriverStatus) -> Vec<String> {
+    let title = format!("{} USB driver ({})", status.device, status.name);
+    let head = if status.installed {
+        let version = status
+            .version
+            .as_deref()
+            .map(|v| format!(" {v}"))
+            .unwrap_or_default();
+        let detail = status
+            .detail
+            .as_deref()
+            .map(|d| format!(" - {d}"))
+            .unwrap_or_default();
+        format!("{title}: installed{version}{detail}")
+    } else {
+        format!("{title}: not installed")
+    };
+    std::iter::once(head)
+        .chain(status.hints.iter().map(|hint| format!("  {hint}")))
+        .collect()
+}
+
+pub fn format_drivers(statuses: &[DriverStatus]) -> Vec<String> {
+    statuses.iter().flat_map(format_driver).collect()
+}
+
+fn print_progress(message: &str) {
+    let mut stdout = std::io::stdout().lock();
+    let _ = stdout.write_all(message.as_bytes());
+    let _ = stdout.flush();
+}
+
 /// Execute `command` and return the lines to print.
-pub fn run(command: Command, backend: &dyn HotspotBackend) -> Result<Vec<String>> {
+pub fn run(
+    command: Command,
+    install: bool,
+    force: bool,
+    backend: &dyn HotspotBackend,
+) -> Result<Vec<String>> {
+    run_with_progress(command, install, force, backend, &mut print_progress)
+}
+
+fn run_with_progress(
+    command: Command,
+    install: bool,
+    force: bool,
+    backend: &dyn HotspotBackend,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Vec<String>> {
     Ok(match command {
+        Command::Driver if !install => format_drivers(&backend.driver_statuses()?),
         Command::Driver => {
-            return Err(Error::Hotspot(
-                "'driver' is not ported to the rust build yet; use the python build for now"
-                    .to_owned(),
-            ));
+            let note = backend.install_driver(force, progress)?;
+            note.into_iter()
+                .chain(format_drivers(&backend.driver_statuses()?))
+                .collect()
         }
         Command::List => {
             let mut lines = format_transmitters(&backend.list_transmitters()?);
@@ -179,7 +229,7 @@ pub fn main() -> ExitCode {
         cli.overrides(),
     )
     .and_then(get_backend)
-    .and_then(|backend| run(cli.command, backend.as_ref()));
+    .and_then(|backend| run(cli.command, cli.install, cli.force, backend.as_ref()));
 
     match result {
         Ok(lines) => {
@@ -337,10 +387,81 @@ mod tests {
                 max_clients: Some(8),
             })
         }
+        fn driver_statuses(&self) -> Result<Vec<DriverStatus>> {
+            use crate::models::PhoneKind;
+            let installed = self.active; // reuse the flag: after install the iPhone driver is there
+            Ok(vec![
+                DriverStatus {
+                    installed,
+                    name: "AMDS".into(),
+                    version: installed.then(|| "19.4".into()),
+                    hints: if installed {
+                        Vec::new()
+                    } else {
+                        vec!["Run: hotspot-share driver --install".into()]
+                    },
+                    device: PhoneKind::IPhone,
+                    detail: None,
+                },
+                DriverStatus {
+                    installed: true,
+                    name: "RNDIS".into(),
+                    version: None,
+                    hints: Vec::new(),
+                    device: PhoneKind::Android,
+                    detail: Some("Pixel 6 connected as Ethernet 5".into()),
+                },
+            ])
+        }
+        fn install_driver(
+            &self,
+            force: bool,
+            progress: &mut dyn FnMut(&str),
+        ) -> Result<Option<String>> {
+            assert!(force);
+            progress("downloading\n");
+            Ok(Some(
+                "Restart Windows to finish installing the driver.".into(),
+            ))
+        }
     }
 
     fn run_with(command: Command, active: bool) -> Vec<String> {
-        run(command, &FakeBackend { active }).unwrap()
+        run_with_progress(command, false, false, &FakeBackend { active }, &mut |_| {}).unwrap()
+    }
+
+    #[test]
+    fn driver_reports_status() {
+        assert_eq!(
+            run_with(Command::Driver, false),
+            [
+                "iPhone USB driver (AMDS): not installed",
+                "  Run: hotspot-share driver --install",
+                "Android USB driver (RNDIS): installed - Pixel 6 connected as Ethernet 5",
+            ]
+        );
+    }
+
+    #[test]
+    fn driver_install_streams_progress_then_reports() {
+        let mut messages = Vec::new();
+        let lines = run_with_progress(
+            Command::Driver,
+            true,
+            true,
+            &FakeBackend { active: true },
+            &mut |m| messages.push(m.to_owned()),
+        )
+        .unwrap();
+        assert_eq!(messages, ["downloading\n"]);
+        assert_eq!(
+            lines,
+            [
+                "Restart Windows to finish installing the driver.",
+                "iPhone USB driver (AMDS): installed 19.4",
+                "Android USB driver (RNDIS): installed - Pixel 6 connected as Ethernet 5",
+            ]
+        );
     }
 
     #[test]

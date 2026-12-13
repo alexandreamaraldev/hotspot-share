@@ -2,7 +2,7 @@
 
 use crate::config::HotspotSettings;
 use crate::error::Result;
-use crate::models::{HotspotStatus, Source, Transmitter};
+use crate::models::{DriverStatus, HotspotStatus, Source, Transmitter};
 
 /// Operations available on every supported operating system.
 pub trait HotspotBackend {
@@ -13,6 +13,11 @@ pub trait HotspotBackend {
     /// Stop the hotspot; `false` when it was already off.
     fn stop(&self) -> Result<bool>;
     fn status(&self) -> Result<HotspotStatus>;
+    /// Per kind of phone, whether what it needs to tether over USB is present.
+    fn driver_statuses(&self) -> Result<Vec<DriverStatus>>;
+    /// Install the iPhone driver where the OS needs one; an optional note (e.g. reboot).
+    fn install_driver(&self, force: bool, progress: &mut dyn FnMut(&str))
+    -> Result<Option<String>>;
 }
 
 /// Create the backend supported by the operating system this binary was built for.

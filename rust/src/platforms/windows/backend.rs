@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use crate::backend::HotspotBackend;
 use crate::config::HotspotSettings;
 use crate::error::{Error, Result, quote};
-use crate::models::{HotspotStatus, Phone, Source, Transmitter};
+use crate::models::{DriverStatus, HotspotStatus, Phone, PhoneKind, Source, Transmitter};
 use crate::selection::{Candidate, find_one, fold};
 
 /// What iphlpapi knows about a network adapter.
@@ -116,9 +116,15 @@ pub trait Os {
     /// (profile name, adapter GUID) of the profile Windows uses for internet access.
     fn internet_profile(&self) -> Result<Option<(String, String)>>;
     /// Phones plugged in over USB, by adapter GUID.
-    fn phones(&self, _adapters: &HashMap<String, AdapterInfo>) -> Result<HashMap<String, Phone>> {
-        Ok(HashMap::new())
-    }
+    fn phones(&self, adapters: &HashMap<String, AdapterInfo>) -> Result<HashMap<String, Phone>>;
+    /// Apple Mobile Device Support with its drivers, `None` when missing.
+    fn iphone_driver_version(&self) -> Result<Option<String>>;
+    fn android_status(&self, adapters: &HashMap<String, AdapterInfo>) -> DriverStatus;
+    fn install_iphone_driver(
+        &self,
+        force: bool,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Option<String>>;
     fn capability(&self, profile: &Self::Profile) -> Result<i32>;
     fn manager(&self, profile: &Self::Profile, wifi: &Self::Wifi) -> Result<Self::Manager>;
 }
@@ -245,14 +251,17 @@ impl<O: Os> WindowsHotspotBackend<O> {
             .iter()
             .position(|c| c.model.primary)
             .or_else(|| (!strict && !candidates.is_empty()).then_some(0));
-        match index {
-            Some(index) => Ok(candidates.swap_remove(index)),
-            None => Err(Error::Hotspot(
-                "No internet connection found to share. Pass --source. Phone over USB? Turn on USB \
-                 tethering (Android) or Personal Hotspot (iPhone)."
-                    .to_owned(),
-            )),
+        if let Some(index) = index {
+            return Ok(candidates.swap_remove(index));
         }
+        let mut message =
+            "No internet connection found to share. Pass --source. Phone over USB? Turn on USB \
+                           tethering (Android) or Personal Hotspot (iPhone)."
+                .to_owned();
+        if self.os.iphone_driver_version()?.is_none() {
+            message.push_str(" iPhone driver missing: run hotspot-share driver --install.");
+        }
+        Err(Error::Hotspot(message))
     }
 
     fn select_transmitter(&self) -> Result<Pick<Transmitter, O::Wifi>> {
@@ -328,6 +337,31 @@ impl<O: Os> HotspotBackend for WindowsHotspotBackend<O> {
             clients: Some(manager.client_count()?),
             max_clients: Some(manager.max_client_count()?),
         })
+    }
+
+    fn driver_statuses(&self) -> Result<Vec<DriverStatus>> {
+        let version = self.os.iphone_driver_version()?;
+        let iphone = DriverStatus {
+            installed: version.is_some(),
+            name: super::iphone::DRIVER_NAME.to_owned(),
+            hints: if version.is_some() {
+                Vec::new()
+            } else {
+                vec!["Run: hotspot-share driver --install".to_owned()]
+            },
+            version,
+            device: PhoneKind::IPhone,
+            detail: None,
+        };
+        Ok(vec![iphone, self.os.android_status(&self.os.adapters()?)])
+    }
+
+    fn install_driver(
+        &self,
+        force: bool,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Option<String>> {
+        self.os.install_iphone_driver(force, progress)
     }
 }
 
@@ -464,6 +498,7 @@ mod tests {
         profiles: Vec<(&'static str, Option<&'static str>, bool)>,
         internet: Option<(&'static str, &'static str)>,
         phones: HashMap<String, Phone>,
+        driver: Option<&'static str>,
         capability: i32,
         manager: FakeManager,
     }
@@ -496,6 +531,7 @@ mod tests {
                 ],
                 internet: Some(("iPhone", USB)),
                 phones: HashMap::new(),
+                driver: Some("19.4.0.10"),
                 capability: CAPABILITY_ENABLED,
                 manager: FakeManager(Rc::default()),
             }
@@ -534,6 +570,27 @@ mod tests {
         }
         fn phones(&self, _: &HashMap<String, AdapterInfo>) -> Result<HashMap<String, Phone>> {
             Ok(self.phones.clone())
+        }
+        fn iphone_driver_version(&self) -> Result<Option<String>> {
+            Ok(self.driver.map(Into::into))
+        }
+        fn android_status(&self, adapters: &HashMap<String, AdapterInfo>) -> DriverStatus {
+            DriverStatus {
+                installed: true,
+                name: "RNDIS".into(),
+                version: None,
+                hints: Vec::new(),
+                device: PhoneKind::Android,
+                detail: Some(format!("{} adapters", adapters.len())),
+            }
+        }
+        fn install_iphone_driver(
+            &self,
+            force: bool,
+            progress: &mut dyn FnMut(&str),
+        ) -> Result<Option<String>> {
+            progress("downloading");
+            Ok(force.then(|| "forced".to_owned()))
         }
         fn capability(&self, _: &String) -> Result<i32> {
             Ok(self.capability)
@@ -853,6 +910,57 @@ mod tests {
         assert!(
             error(backend(FakeOs::new(), None, Some("unplugged iphone")).start())
                 .contains("not found")
+        );
+    }
+
+    #[test]
+    fn no_internet_error_hints_at_driver() {
+        for (driver, hinted) in [(None, true), (Some("19.4.0.10"), false)] {
+            let mut os = FakeOs::new();
+            os.internet = None;
+            os.driver = driver;
+            let message = error(backend(os, None, None).start());
+            assert_eq!(message.contains("driver --install"), hinted, "{message}");
+            assert!(message.contains("USB tethering (Android)"));
+        }
+    }
+
+    #[test]
+    fn driver_statuses() {
+        let mut os = FakeOs::new();
+        os.driver = None;
+        let statuses = backend(os, None, None).driver_statuses().unwrap();
+        assert_eq!(
+            (
+                statuses[0].device,
+                statuses[0].installed,
+                statuses[0].hints.clone()
+            ),
+            (
+                PhoneKind::IPhone,
+                false,
+                vec!["Run: hotspot-share driver --install".to_owned()]
+            )
+        );
+        assert_eq!(
+            (statuses[1].device, statuses[1].detail.as_deref()),
+            (PhoneKind::Android, Some("3 adapters"))
+        );
+        let statuses = backend(FakeOs::new(), None, None)
+            .driver_statuses()
+            .unwrap();
+        assert_eq!(statuses[0].version.as_deref(), Some("19.4.0.10"));
+        assert!(statuses[0].hints.is_empty());
+    }
+
+    #[test]
+    fn install_driver_forwards_force_and_progress() {
+        let mut messages = Vec::new();
+        let note = backend(FakeOs::new(), None, None)
+            .install_driver(true, &mut |m| messages.push(m.to_owned()));
+        assert_eq!(
+            (note.unwrap().as_deref(), messages.as_slice()),
+            (Some("forced"), ["downloading".to_owned()].as_slice())
         );
     }
 
