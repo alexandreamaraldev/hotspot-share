@@ -110,6 +110,10 @@ pub trait NetworkManager {
     /// Persist `settings` and activate them on `device`; return the active path.
     fn add_and_activate(&self, settings: &Settings, device: &str) -> Result<String>;
     fn deactivate(&self, active: &str) -> Result<()>;
+    /// Current `ipv4.route-metric` of a settings object; `-1` means auto.
+    fn connection_route_metric(&self, connection: &str) -> Result<i64>;
+    /// Apply `metric` to the connection on `device` without disconnecting.
+    fn reapply_with_metric(&self, device: &str, connection: &str, metric: i64) -> Result<()>;
 
     fn wifi_devices(&self) -> Result<Vec<Device>> {
         Ok(self
@@ -322,6 +326,29 @@ pub mod dbus {
                 &(object_path(active)?,),
             )
         }
+
+        fn connection_route_metric(&self, connection: &str) -> Result<i64> {
+            let settings = self.settings(connection)?;
+            Ok(settings
+                .get("ipv4")
+                .and_then(|s| s.get("route-metric"))
+                .and_then(|v| i64::try_from(v.clone()).ok())
+                .unwrap_or(-1))
+        }
+
+        fn reapply_with_metric(&self, device: &str, connection: &str, metric: i64) -> Result<()> {
+            let mut settings = self.settings(connection)?;
+            // Strip secrets so NM does not reject the call on a plain DHCP connection.
+            if let Some(security) = settings.get_mut("802-11-wireless-security") {
+                security.remove("psk");
+                security.remove("wep-key0");
+            }
+            settings
+                .entry("ipv4".to_owned())
+                .or_default()
+                .insert("route-metric".to_owned(), OwnedValue::from(metric));
+            self.call(device, DEVICE_IFACE, "Reapply", &(settings, 0u64, 0u32))
+        }
     }
 
     /// Connects on first use, so commands that never touch NetworkManager
@@ -366,6 +393,12 @@ pub mod dbus {
         }
         fn deactivate(&self, active: &str) -> Result<()> {
             self.bus()?.deactivate(active)
+        }
+        fn connection_route_metric(&self, connection: &str) -> Result<i64> {
+            self.bus()?.connection_route_metric(connection)
+        }
+        fn reapply_with_metric(&self, device: &str, connection: &str, metric: i64) -> Result<()> {
+            self.bus()?.reapply_with_metric(device, connection, metric)
         }
     }
 

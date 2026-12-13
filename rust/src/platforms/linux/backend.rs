@@ -1,5 +1,6 @@
 //! Manage a NetworkManager hotspot profile through D-Bus.
 
+use std::cell::RefCell;
 use std::time::Duration;
 
 use super::networkmanager::{
@@ -50,20 +51,37 @@ impl Candidate for Source {
     }
 }
 
-/// `interface` selects the Wi-Fi device; `source` must be the primary connection.
+/// Metric applied to the upstream source while the hotspot is running,
+/// to make it the primary route for NM's masquerade.
+const NAT_METRIC: i64 = 50;
+
+/// State saved during `start` so `stop` can restore the upstream metric.
+struct NatState {
+    /// Settings-object path of the upstream connection.
+    settings: String,
+    /// Device path for `Device.Reapply`.
+    device: String,
+    /// Original `ipv4.route-metric`; `-1` means auto.
+    original_metric: i64,
+}
+
+/// `interface` selects the Wi-Fi device; `source` can be any active connection.
 ///
-/// NetworkManager's `ipv4.method=shared` masquerades through the default
-/// route, so the upstream cannot be chosen independently of routing: a
-/// `source` is validated against `PrimaryConnection` instead.
+/// When the chosen source is not the current default route, the backend
+/// temporarily lowers its `ipv4.route-metric` via `Device.Reapply` so that
+/// NetworkManager's `ipv4.method=shared` masquerade flows through it.
+/// The original metric is restored when the hotspot is stopped.
 pub struct LinuxHotspotBackend<N: NetworkManager, H: Host> {
     settings: HotspotSettings,
     nm: N,
     host: H,
+    /// Non-None while the hotspot is running with a promoted source metric.
+    nat: RefCell<Option<NatState>>,
 }
 
 impl<N: NetworkManager, H: Host> LinuxHotspotBackend<N, H> {
     pub fn new(settings: HotspotSettings, nm: N, host: H) -> Self {
-        Self { settings, nm, host }
+        Self { settings, nm, host, nat: RefCell::new(None) }
     }
 
     fn active_hotspot(&self) -> Result<Option<ActiveConnection>> {
@@ -85,7 +103,9 @@ impl<N: NetworkManager, H: Host> LinuxHotspotBackend<N, H> {
         Ok(find_one(&devices, query, "Wi-Fi card")?.clone())
     }
 
-    fn validate_source(&self, transmitter: &Device, query: &str) -> Result<()> {
+    /// Validate the requested source and, if it is not already the default
+    /// route, return a [`NatState`] so the caller can lower its metric.
+    fn prepare_nat(&self, transmitter: &Device, query: &str) -> Result<Option<NatState>> {
         let sources = self.list_sources()?;
         let source = find_one(&sources, query, "Source")?;
         if source
@@ -98,18 +118,29 @@ impl<N: NetworkManager, H: Host> LinuxHotspotBackend<N, H> {
                 transmitter.interface
             )));
         }
-        if !source.primary {
-            let primary = sources
-                .iter()
-                .find(|s| s.primary)
-                .map_or("none", |s| s.name.as_str());
-            return Err(Error::Hotspot(format!(
-                "Source {} is not the default route (primary: {primary}). NetworkManager shares through the \
-                 default route; lower the source's ipv4.route-metric or omit --source.",
-                quote(&source.name)
-            )));
+        if source.primary {
+            return Ok(None);
         }
-        Ok(())
+        let active = self
+            .nm
+            .active_connections()?
+            .into_iter()
+            .find(|a| a.uuid == source.id)
+            .ok_or_else(|| {
+                Error::Hotspot(format!(
+                    "Source {} connection not found.",
+                    quote(&source.name)
+                ))
+            })?;
+        let device = active
+            .devices
+            .first()
+            .ok_or_else(|| {
+                Error::Hotspot(format!("Source {} has no device.", quote(&source.name)))
+            })?
+            .clone();
+        let original_metric = self.nm.connection_route_metric(&active.connection)?;
+        Ok(Some(NatState { settings: active.connection, device, original_metric }))
     }
 
     /// Poll `active` until it is activated, like `nmcli` does before returning.
@@ -197,8 +228,13 @@ impl<N: NetworkManager, H: Host> HotspotBackend for LinuxHotspotBackend<N, H> {
             return Ok(false);
         }
         let device = self.select_device()?;
-        if let Some(query) = self.settings.source.as_deref() {
-            self.validate_source(&device, query)?;
+        let nat = if let Some(query) = self.settings.source.as_deref() {
+            self.prepare_nat(&device, query)?
+        } else {
+            None
+        };
+        if let Some(ref state) = nat {
+            self.nm.reapply_with_metric(&state.device, &state.settings, NAT_METRIC)?;
         }
         for path in self.nm.connections_named(CONNECTION_NAME)? {
             self.nm.delete_connection(&path)?; // recreate so SSID/password changes apply
@@ -210,6 +246,7 @@ impl<N: NetworkManager, H: Host> HotspotBackend for LinuxHotspotBackend<N, H> {
             self.settings.password.as_deref().unwrap_or_default(),
         );
         let active = self.nm.add_and_activate(&settings, &device.path)?;
+        *self.nat.borrow_mut() = nat;
         self.wait_activated(&active)?;
         Ok(true)
     }
@@ -219,6 +256,12 @@ impl<N: NetworkManager, H: Host> HotspotBackend for LinuxHotspotBackend<N, H> {
             return Ok(false);
         };
         self.nm.deactivate(&active.path)?;
+        if let Some(state) = self.nat.borrow_mut().take() {
+            // Best-effort: failure here does not affect the hotspot being stopped.
+            let _ = self
+                .nm
+                .reapply_with_metric(&state.device, &state.settings, state.original_metric);
+        }
         Ok(true)
     }
 
@@ -337,6 +380,8 @@ mod tests {
         connections: BTreeMap<String, Settings>,
         primary: Option<String>,
         calls: Vec<&'static str>,
+        /// Metrics passed to each `reapply_with_metric` call, in order.
+        reapply_metrics: Vec<i64>,
         /// States reported while an activation is in progress; empty means "still activating".
         activation_states: VecDeque<u32>,
         next: usize,
@@ -489,6 +534,15 @@ mod tests {
             let mut state = self.0.borrow_mut();
             state.calls.push("DeactivateConnection");
             state.active.remove(active);
+            Ok(())
+        }
+        fn connection_route_metric(&self, _connection: &str) -> Result<i64> {
+            Ok(-1)
+        }
+        fn reapply_with_metric(&self, _device: &str, _connection: &str, metric: i64) -> Result<()> {
+            let mut state = self.0.borrow_mut();
+            state.calls.push("ReapplyWithMetric");
+            state.reapply_metrics.push(metric);
             Ok(())
         }
     }
@@ -838,13 +892,8 @@ mod tests {
         let bus = bus();
         let usb0 = bus.add_device("usb0", ETHERNET_TYPE);
         let iphone_conn = bus.add_connection(ethernet_settings("Conexão cabeada 1"));
-        let primary = bus.activate(
-            &iphone_conn,
-            &[&usb0],
-            "802-3-ethernet",
-            ACTIVE_STATE_ACTIVATED,
-        );
-        bus.0.borrow_mut().primary = Some(primary);
+        // Not made primary — the backend must handle non-primary sources now.
+        bus.activate(&iphone_conn, &[&usb0], "802-3-ethernet", ACTIVE_STATE_ACTIVATED);
         let host = FakeHost {
             phones: HashMap::from([(
                 "usb0",
@@ -861,20 +910,31 @@ mod tests {
     }
 
     #[test]
-    fn source_must_be_default_route() {
+    fn start_lowers_metric_for_non_primary_source() {
         let bus = bus();
         let usb = bus.add_device("usb0", ETHERNET_TYPE);
         let iphone = bus.add_connection(ethernet_settings("iPhone USB"));
         bus.activate(&iphone, &[&usb], "802-3-ethernet", ACTIVE_STATE_ACTIVATED);
-        let message =
-            error(backend_with(&bus, FakeHost::default(), None, Some("iphone usb")).start());
-        assert!(
-            message.contains("is not the default route (primary: Wired)"),
-            "{message}"
-        );
-        backend_with(&bus, FakeHost::default(), None, Some("eth0"))
+        // Non-primary source now succeeds; NM Reapply is called to lower the metric.
+        backend_with(&bus, FakeHost::default(), None, Some("iphone usb"))
             .start()
-            .unwrap(); // by device name
+            .unwrap();
+        let metrics = bus.0.borrow().reapply_metrics.clone();
+        assert_eq!(metrics, [NAT_METRIC], "metric should be lowered to {NAT_METRIC}");
+    }
+
+    #[test]
+    fn stop_restores_source_metric() {
+        let bus = bus();
+        let usb = bus.add_device("usb0", ETHERNET_TYPE);
+        let iphone = bus.add_connection(ethernet_settings("iPhone USB"));
+        bus.activate(&iphone, &[&usb], "802-3-ethernet", ACTIVE_STATE_ACTIVATED);
+        let backend = backend_with(&bus, FakeHost::default(), None, Some("iphone usb"));
+        backend.start().unwrap();
+        backend.stop().unwrap();
+        let metrics = bus.0.borrow().reapply_metrics.clone();
+        // First call lowers to NAT_METRIC; second call restores to -1 (auto).
+        assert_eq!(metrics, [NAT_METRIC, -1], "metric should be restored to -1 (auto)");
     }
 
     #[test]
