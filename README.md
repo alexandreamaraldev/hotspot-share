@@ -216,15 +216,20 @@ messages, so both builds can be compared side by side.
 
 | | Windows | Linux |
 |---|---|---|
-| `list`, `start`, `stop`, `status` | ported (WinRT and iphlpapi through the `windows` crate) | not yet |
-| phones in `list`, `driver` | ported (cfgmgr32, msi.dll, wintrust, WinHTTP, UAC) | not yet |
+| `list`, `start`, `stop`, `status` | ported (WinRT and iphlpapi through the `windows` crate) | ported (NetworkManager over D-Bus with `zbus`, nl80211 netlink) |
+| phones in `list`, `driver` | ported (cfgmgr32, msi.dll, wintrust, WinHTTP, UAC) | ported (sysfs, kernel modules, usbmuxd) |
 
 Until 1.0.0 the stable release is still the Python build; the Rust one ships
-as GitHub pre-releases (`v1.0.0-alpha.N`, then `v1.0.0-rc.N`).
+as GitHub pre-releases (`v1.0.0-alpha.N`, then `v1.0.0-rc.N`) with a Windows
+exe and a static Linux binary (`hotspot-share-linux-x86_64`, musl, runs on any
+distribution).
 
 The Windows logic in `platforms/windows/backend.rs` only talks to the system
 through the `Os` trait, implemented by `winrt.rs` with the real APIs and by
-fakes in the tests, so it is tested on every platform. The iPhone installer
+fakes in the tests, so it is tested on every platform. Linux follows the same
+pattern: `platforms/linux/backend.rs` uses the `NetworkManager` and `Host`
+traits, implemented by zbus/nl80211/sysfs on Linux and by an in-memory
+NetworkManager in the tests. The iPhone installer
 works the same way (`iphone.rs` against the `Http` and `Steps` traits,
 `native.rs` for the real calls). One test downloads the real installer from
 Apple and checks its hash and signature; it is skipped unless asked for:

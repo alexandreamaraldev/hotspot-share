@@ -78,6 +78,19 @@ jobs:
       - name: Run tests
         run: cargo test --locked
 
+      # The runner has a system bus but no NetworkManager: driver must still
+      # work (the bus is only opened when needed) and list must say why it fails.
+      - name: Smoke test the binary (linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked
+          ./target/debug/hotspot-share driver
+          if output="$(./target/debug/hotspot-share list 2>&1)"; then
+            echo "::error::list succeeded without NetworkManager: $output"; exit 1
+          fi
+          echo "$output"
+          grep -Eq "NetworkManager|D-Bus" <<< "$output"
+
   lock:
     name: Lockfile and requirements.txt
     runs-on: ubuntu-latest

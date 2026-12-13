@@ -29,11 +29,13 @@ pub fn get_backend(settings: HotspotSettings) -> Result<Box<dyn HotspotBackend>>
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = settings;
-        Err(crate::error::Error::Hotspot(
-            "the linux backend is not ported to the rust build yet; use the python build for now"
-                .to_owned(),
-        ))
+        use crate::platforms::linux::backend::RealHost;
+        use crate::platforms::linux::{LinuxHotspotBackend, networkmanager::dbus::LazyZbus};
+        Ok(Box::new(LinuxHotspotBackend::new(
+            settings,
+            LazyZbus::default(),
+            RealHost,
+        )))
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
