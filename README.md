@@ -4,19 +4,27 @@ Share this computer's internet connection through a Wi-Fi hotspot—for example,
 an iPhone connected over USB. Works on Windows (Mobile Hotspot) and Linux
 (NetworkManager).
 
+No external commands are spawned: Windows uses WinRT
+(`Windows.Networking.NetworkOperators`) and the IP Helper API (`iphlpapi`);
+Linux talks to NetworkManager over the system D-Bus (via
+[jeepney](https://jeepney.readthedocs.io/)) and to `nl80211` over generic
+netlink to count clients.
+
 ## Requirements
 
 - Python 3.11+ and [uv](https://docs.astral.sh/uv/)
 - **Windows:** Mobile Hotspot support
-- **Linux:** NetworkManager (`nmcli`) and a Wi-Fi adapter that supports AP mode
-  (`iw list` shows `AP` under “Supported interface modes”)
+- **Linux:** NetworkManager running, and a Wi-Fi adapter that supports AP mode
+  (`iw list` shows `AP` under “Supported interface modes”). Your user needs
+  NetworkManager permission to add connections (polkit; the default for
+  local desktop sessions).
 
 ## Setup
 
 ```powershell
 Copy-Item .env.example .env
 # Edit .env, then:
-uv run hotspot.py start
+uv run hotspot-share start
 ```
 
 `.env` is ignored by Git, so your hotspot password is never committed.
@@ -24,60 +32,76 @@ uv run hotspot.py start
 ## Commands
 
 ```bash
-uv run hotspot.py list     # show the Wi-Fi cards found
-uv run hotspot.py start
-uv run hotspot.py stop
-uv run hotspot.py status
-uv run hotspot.py --help
+uv run hotspot-share list     # Wi-Fi adapters (transmitters) and connections (sources)
+uv run hotspot-share start
+uv run hotspot-share stop
+uv run hotspot-share status   # default command
+uv run hotspot-share --version
+uv run hotspot-share --help
 ```
 
 `list`, `status`, and `stop` work without a `.env` file. Only `start` requires
 `HOTSPOT_SSID` and `HOTSPOT_PASSWORD`.
 
-## Choosing the Wi-Fi card
+## Choosing the transmitter and the source
 
-1. Run `uv run hotspot.py list` to see the card names (e.g. `wlan0`, `wlan1`).
-2. Set the one you want in `.env`:
+| Role | What it is | `.env` | Flag | Default |
+| --- | --- | --- | --- | --- |
+| Transmitter | Wi-Fi adapter that broadcasts the hotspot | `HOTSPOT_INTERFACE` | `-i`, `--interface` | first Wi-Fi adapter |
+| Source (receiver) | Connection whose internet is shared | `HOTSPOT_SOURCE` | `-s`, `--source` | current internet connection |
 
-   ```env
-   HOTSPOT_INTERFACE=wlan1
-   ```
+Run `uv run hotspot-share list` to see the candidates; the default ones are
+marked with `*`. Names are case-insensitive. Flags override `.env`:
 
-3. Run `uv run hotspot.py start`. If the name doesn't exist, the script lists the available cards.
+```bash
+uv run hotspot-share start --source "Ethernet 3" --interface "Wi-Fi 2"
+```
 
-Without `HOTSPOT_INTERFACE`, the first Wi-Fi card is used. You can also set it for a single run:
-`HOTSPOT_INTERFACE=wlan1 uv run hotspot.py start`.
+If a name doesn't match exactly one candidate, the error lists the available ones.
 
-**Windows:** the Mobile Hotspot API doesn't let you pick the card; Windows chooses it itself,
-so `HOTSPOT_INTERFACE` is ignored there. To force a specific card, disable the others in Device Manager.
+**Windows:** a transmitter matches the adapter name (`Wi-Fi 2`), its
+description or its GUID; a source matches the connection profile name, the
+adapter name or its GUID. The source must have internet access.
 
-**Linux:** starting the hotspot recreates the dedicated `hotspot-share`
-NetworkManager profile so changes to its SSID and password take effect.
+**Linux:** the transmitter is the device name (`wlan1`). NetworkManager's
+shared mode NATs through the default route, so the source must be the primary
+connection (the one marked `*`) and must not use the transmitter's device; to
+share another connection, give it a lower `ipv4.route-metric`. Starting the
+hotspot recreates the dedicated `hotspot-share` NetworkManager profile so
+changes to its SSID and password take effect.
+
+## Development
+
+```bash
+uv sync
+uv run pytest
+```
+
+After changing dependencies, refresh the pinned export (CI checks it):
+
+```bash
+uv lock
+uv export -o requirements.txt
+```
+
+## Releasing
+
+1. Bump `[project].version` in `pyproject.toml`, then run `uv lock` and
+   `uv export -o requirements.txt`.
+2. Commit, then tag with the same version: `git tag v0.2.0 && git push --tags`.
+
+The release workflow runs the tests, refuses tags that don't match the
+`pyproject.toml` version, builds `hotspot-share.exe`, smoke-tests it, and
+publishes it with a SHA-256 checksum.
 
 ## Building
 
 The project uses [PyInstaller](https://pyinstaller.org/) to generate a standalone Windows executable.
 
-### 1. Install dependencies
-
 ```bash
-uv sync --all-groups
-```
-
-### 2. Build the executable
-
-```bash
+uv sync
 uv run pyinstaller --clean --noconfirm packaging/hotspot-share.spec
 ```
 
-### 3. Output
-
-The executable will be generated in:
-
-```text
-dist/hotspot-share.exe
-```
-
-The PyInstaller configuration is maintained in `packaging/hotspot-share.spec`.
-
-The `.env` file must be placed alongside the executable. Use `.env.example` as a template and configure your hotspot credentials before running the application.
+The executable is generated at `dist/hotspot-share.exe`. Place the `.env` file
+alongside it (use `.env.example` as a template).
