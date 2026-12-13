@@ -34,6 +34,12 @@ DRIVER_URL = (
 DRIVER_SHA256 = "b60533fb54e7bd81ffc52d99678a9cce04e58cb54a76281bd7b1309f20d360e9"
 # Stable across versions, unlike the ProductCode.
 UPGRADE_CODE = "{5CF0656E-F3B8-11DB-BA81-804E56D89593}"
+# Feature holding usbaapl64/netaapl64. Its Condition table entry disables it on
+# Windows 10+ unless INSTALL_DRIVERS is set, so a plain install registers the
+# product *without* the tethering driver.
+DRIVER_FEATURE = "MobileDrivers"
+MSIEXEC_PROPERTIES = "INSTALL_DRIVERS=1 ADDLOCAL=ALL"
+INSTALLSTATE_LOCAL = 3
 EXPECTED_SIGNER = "Apple Inc."
 
 MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024
@@ -65,6 +71,8 @@ def _msi():
         ctypes.POINTER(wintypes.DWORD),
     ]
     msi.MsiGetProductInfoW.restype = wintypes.UINT
+    msi.MsiQueryFeatureStateW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    msi.MsiQueryFeatureStateW.restype = ctypes.c_int
     return msi
 
 
@@ -96,14 +104,25 @@ def product_version(product_code: str) -> str | None:
     return buffer.value if result == ERROR_SUCCESS else None
 
 
+def drivers_installed(product_code: str) -> bool:
+    """Whether the ``MobileDrivers`` feature is installed locally for ``product_code``."""
+    return _msi().MsiQueryFeatureStateW(product_code, DRIVER_FEATURE) == INSTALLSTATE_LOCAL
+
+
 def installed_version(
     *,
     related: Callable[[], list[str]] = related_products,
     version: Callable[[str], str | None] = product_version,
+    has_drivers: Callable[[str], bool] = drivers_installed,
 ) -> str | None:
-    """Installed Apple Mobile Device Support version, ``None`` when absent."""
+    """Version of Apple Mobile Device Support *with its drivers*, ``None`` otherwise.
+
+    The product alone is not enough: without the ``MobileDrivers`` feature no
+    "Apple Mobile Device Ethernet" adapter can appear.
+    """
     for product in related():
-        return version(product) or "unknown"
+        if has_drivers(product):
+            return version(product) or "unknown"
     return None
 
 
@@ -313,7 +332,7 @@ def run_elevated_msiexec(msi: Path) -> int:
     info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC
     info.lpVerb = "runas"
     info.lpFile = "msiexec.exe"
-    info.lpParameters = f'/i "{msi}" /qb /norestart'
+    info.lpParameters = f'/i "{msi}" /qb /norestart {MSIEXEC_PROPERTIES}'
     info.nShow = SW_SHOWNORMAL
     if not shell32.ShellExecuteExW(ctypes.byref(info)):
         return ctypes.get_last_error()  # ERROR_CANCELLED when UAC is declined

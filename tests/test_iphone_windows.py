@@ -204,10 +204,22 @@ def test_exit_codes(code: int, outcome) -> None:
         assert outcome in installer()
 
 
-def test_installed_version_uses_first_related_product() -> None:
-    assert ip.installed_version(related=lambda: [], version=lambda code: "1") is None
-    assert ip.installed_version(related=lambda: ["{A}"], version=lambda code: "19.4") == "19.4"
-    assert ip.installed_version(related=lambda: ["{A}"], version=lambda code: None) == "unknown"
+def test_installed_version_requires_the_driver_feature() -> None:
+    def version(**overrides):
+        kwargs = {"related": lambda: ["{A}"], "version": lambda code: "19.4", "has_drivers": lambda code: True}
+        return ip.installed_version(**{**kwargs, **overrides})
+
+    assert version() == "19.4"
+    assert version(related=lambda: []) is None
+    assert version(version=lambda code: None) == "unknown"
+    # product registered but MobileDrivers skipped (the default on Windows 10+)
+    assert version(has_drivers=lambda code: False) is None
+
+
+def test_msiexec_forces_the_driver_feature() -> None:
+    # AMDS disables MobileDrivers on Windows 10+ unless INSTALL_DRIVERS is set.
+    assert "INSTALL_DRIVERS=1" in ip.MSIEXEC_PROPERTIES
+    assert "ADDLOCAL=ALL" in ip.MSIEXEC_PROPERTIES
 
 
 def test_related_products_against_real_msi_dll() -> None:
@@ -219,3 +231,4 @@ def test_unsigned_file_fails_authenticode(tmp_path: Path) -> None:
     unsigned.write_bytes(b"not signed")
     with pytest.raises(HotspotError, match="Invalid Authenticode"):
         ip.authenticode_signer(unsigned)
+

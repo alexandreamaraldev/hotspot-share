@@ -88,7 +88,11 @@ installed; `hotspot-share driver --install` installs it:
    `platforms/windows/iphone.py` **and** carries a valid Authenticode
    signature from *Apple Inc.* (`WinVerifyTrust`); the file is kept locked
    against writes from verification until the install finishes;
-3. runs `msiexec` through a UAC prompt; approve it to continue.
+3. runs `msiexec` through a UAC prompt with `INSTALL_DRIVERS=1 ADDLOCAL=ALL`;
+   approve it to continue. Apple's package skips its drivers on Windows 10+
+   unless `INSTALL_DRIVERS` is set, so a plain install (or one done by iTunes)
+   can leave the product registered without the Ethernet driver; `driver`
+   detects that case and `driver --install` adds the missing drivers.
 
 Already installed? It does nothing unless you pass `--force`. Apple's license
 terms apply to the installed software. Only x64 Windows is supported; on ARM64
