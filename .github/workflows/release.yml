@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag to release (default: v<version in pyproject.toml>; tags with a - build rust/ as a pre-release)'
+        description: 'Tag to release (default: v<version in Cargo.toml>; tags with a - are pre-releases)'
         required: false
         type: string
 
@@ -31,7 +31,7 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
-      prerelease: ${{ steps.version.outputs.rust }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     defaults:
       run:
         shell: bash
@@ -42,61 +42,35 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.2
-        with:
-          version: "0.11.26"
-          python-version: '3.11'
-
-      # Pre-release tags (vX.Y.Z-alpha.N, -rc.N) ship the Rust port in rust/;
-      # plain tags ship the Python build until the port replaces it in 1.0.0.
       - name: Check tag matches the project version
         id: version
         env:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
+          version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)"
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             tag="$GITHUB_REF_NAME"
           else
-            tag="${INPUT_TAG:-v$(uv version --short)}"
-          fi
-          if [[ "$tag" == *-* ]]; then
-            rust=true
-            manifest=rust/Cargo.toml
-            version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' rust/Cargo.toml | head -n 1)"
-            fix="Bump [package].version in rust/Cargo.toml and run: cargo update -w --manifest-path rust/Cargo.toml"
-          else
-            rust=false
-            manifest=pyproject.toml
-            version="$(uv version --short)"
-            fix="Bump [project].version and run: uv lock && uv export -o requirements.txt"
+            tag="${INPUT_TAG:-v$version}"
           fi
           if [ "$tag" != "v$version" ]; then
-            echo "::error file=$manifest::Tag $tag does not match project version $version. $fix"
+            echo "::error file=Cargo.toml::Tag $tag does not match project version $version. Bump [package].version in Cargo.toml and run: cargo update -w"
             exit 1
           fi
+          # vX.Y.Z-alpha.N / -rc.N are pre-releases; vX.Y.Z becomes the latest release.
+          if [[ "$tag" == *-* ]]; then prerelease=true; else prerelease=false; fi
           {
             echo "version=$version"
             echo "tag=$tag"
-            echo "rust=$rust"
+            echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Install dependencies
-        if: steps.version.outputs.rust == 'false'
-        run: uv sync --locked
-
       - name: Build executable
-        if: steps.version.outputs.rust == 'false'
-        run: uv run pyinstaller --clean --noconfirm --onefile --icon NONE --copy-metadata hotspot-share --name hotspot-share src/hotspot.py
-
-      - name: Build executable (rust)
-        if: steps.version.outputs.rust == 'true'
-        working-directory: rust
         run: |
           rustup toolchain install
           cargo build --release --locked
-          mkdir -p ../dist
-          cp target/release/hotspot-share.exe ../dist/
+          mkdir -p dist
+          cp target/release/hotspot-share.exe dist/
 
       - name: Smoke test executable
         env:
@@ -123,12 +97,8 @@ jobs:
   build-linux:
     name: Build Linux executable
     needs: build
-    if: needs.build.outputs.prerelease == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: rust
 
     steps:
       - name: Checkout repository
@@ -142,8 +112,8 @@ jobs:
           rustup toolchain install
           rustup target add x86_64-unknown-linux-musl
           cargo build --release --locked --target x86_64-unknown-linux-musl
-          mkdir -p ../dist
-          cp target/x86_64-unknown-linux-musl/release/hotspot-share ../dist/hotspot-share-linux-x86_64
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-musl/release/hotspot-share dist/hotspot-share-linux-x86_64
 
       - name: Smoke test executable
         working-directory: dist
@@ -171,7 +141,6 @@ jobs:
   release:
     name: Create GitHub Release
     needs: [build, build-linux]
-    if: always() && needs.build.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.build-linux.result)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

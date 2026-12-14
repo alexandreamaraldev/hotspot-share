@@ -49,7 +49,7 @@ pub struct OperationResult {
 pub const CAPABILITY_ENABLED: i32 = 0;
 pub const STATUS_SUCCESS: i32 = 0;
 
-/// `TetheringCapability` names, spelled like the Python build prints them.
+/// `TetheringCapability` names in UPPER_SNAKE_CASE.
 pub fn capability_name(value: i32) -> String {
     const NAMES: [&str; 8] = [
         "ENABLED",
@@ -64,7 +64,7 @@ pub fn capability_name(value: i32) -> String {
     enum_name(&NAMES, value)
 }
 
-/// `TetheringOperationStatus` names, spelled like the Python build prints them.
+/// `TetheringOperationStatus` names in UPPER_SNAKE_CASE.
 pub fn status_name(value: i32) -> String {
     const NAMES: [&str; 12] = [
         "SUCCESS",

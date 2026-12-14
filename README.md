@@ -17,23 +17,24 @@ Sources (upstream connections, HOTSPOT_SOURCE / --source):
 
 $ hotspot-share start
 State: ON
-SSID: alexandre
+SSID: MyHotspot
 Transmitter: Wi-Fi
 Connected clients: 0 / 8
 ```
 
-No external commands are spawned: Windows uses WinRT
+One small executable, no runtime to install. Windows uses WinRT
 (`Windows.Networking.NetworkOperators`) and the IP Helper API (`iphlpapi`);
-Linux talks to NetworkManager over the system D-Bus (via
-[jeepney](https://jeepney.readthedocs.io/)) and to `nl80211` over generic
-netlink to count clients.
+Linux talks to NetworkManager over the system D-Bus and to `nl80211` over
+generic netlink to count clients. No external commands are spawned, except
+`msiexec` to install Apple's iPhone driver and `curl` for `update` on Linux.
 
 ## Quick start
 
-1. Get the program: download `hotspot-share.exe` from the
-   [releases](https://github.com/alexandreamaraldev/hotspot-share/releases)
-   (Windows), or clone the repository and use [uv](https://docs.astral.sh/uv/)
-   (`uv run hotspot-share ...`, Python 3.11+).
+1. Get the program from the
+   [releases](https://github.com/alexandreamaraldev/hotspot-share/releases):
+   `hotspot-share.exe` on Windows, `hotspot-share-linux-x86_64` on Linux (a
+   static binary for any distribution: `chmod +x` it, and rename it to
+   `hotspot-share` if you like). Each has a `.sha256` next to it.
 2. Create a `.env` next to it (copy `.env.example`) with the hotspot name and a
    password of at least 8 characters:
 
@@ -62,8 +63,8 @@ netlink to count clients.
 | `status` | State, SSID, transmitter and connected clients (default command) |
 | `driver` | Is what a phone needs to tether over USB present? (iPhone and Android) |
 | `driver --install` | Windows: download and install Apple's iPhone driver (`--force` reinstalls) |
-| `update` | Replace the program with the latest GitHub release (1.0.0 and later) |
-| `uninstall` | Turn the hotspot off and remove the program (1.0.0 and later) |
+| `update` | Replace the program with the latest GitHub release |
+| `uninstall` | Turn the hotspot off and remove the program |
 
 Also `--version` and `--help`. `list`, `status`, `stop` and `driver` work
 without a `.env`; only `start` needs `HOTSPOT_SSID` and `HOTSPOT_PASSWORD`.
@@ -210,102 +211,65 @@ labelled.
 
 ## Development
 
-```bash
-uv sync
-uv run pytest
-```
-
-Everything that talks to the operating system is faked in the tests (WinRT,
-NetworkManager, the Windows registry, `cfgmgr32`, Apple's `usbmuxd`, sysfs), so
-they run anywhere; the few tests that call real Windows APIs are skipped on
-other systems. Android is covered with real adapter descriptions and USB IDs
-rather than a phone.
-
-```
-src/hotspot_share/
-  cli.py, backends.py, models.py   command line, the backend contract, shared data
-  phones.py, usbmux.py             what is a phone; reading an iPhone's name
-  platforms/windows/               backend, network (iphlpapi), pnp (registry, cfgmgr32),
-                                   phones, iphone (driver installer), authenticode, elevation
-  platforms/linux/                 backend, networkmanager (D-Bus), nl80211, kernel, phones, iphone
-```
-
-After changing dependencies, refresh the pinned export (CI checks it):
+Written in Rust; the toolchain is pinned in `rust-toolchain.toml` and rustup
+installs it on first use.
 
 ```bash
-uv lock
-uv export -o requirements.txt
-```
-
-### Rust port
-
-`rust/` is a rewrite in Rust that will replace the Python package and
-PyInstaller in 1.0.0. It keeps the same commands, flags, `.env` keys and
-messages, so both builds can be compared side by side.
-
-| | Windows | Linux |
-|---|---|---|
-| `list`, `start`, `stop`, `status` | ported (WinRT and iphlpapi through the `windows` crate) | ported (NetworkManager over D-Bus with `zbus`, nl80211 netlink) |
-| phones in `list`, `driver` | ported (cfgmgr32, msi.dll, wintrust, WinHTTP, UAC) | ported (sysfs, kernel modules, usbmuxd) |
-
-Until 1.0.0 the stable release is still the Python build; the Rust one ships
-as GitHub pre-releases (`v1.0.0-alpha.N`, then `v1.0.0-rc.N`) with a Windows
-exe and a static Linux binary (`hotspot-share-linux-x86_64`, musl, runs on any
-distribution).
-
-The Windows logic in `platforms/windows/backend.rs` only talks to the system
-through the `Os` trait, implemented by `winrt.rs` with the real APIs and by
-fakes in the tests, so it is tested on every platform. Linux follows the same
-pattern: `platforms/linux/backend.rs` uses the `NetworkManager` and `Host`
-traits, implemented by zbus/nl80211/sysfs on Linux and by an in-memory
-NetworkManager in the tests. The iPhone installer
-works the same way (`iphone.rs` against the `Http` and `Steps` traits,
-`native.rs` for the real calls). One test downloads the real installer from
-Apple and checks its hash and signature; it is skipped unless asked for:
-
-```bash
-cargo test -- --ignored real_driver
-```
-
-```bash
-cd rust
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo run -- list
 ```
 
-The toolchain is pinned in `rust/rust-toolchain.toml`; rustup installs it on
-first use. Debug builds read the repository's `.env`, release builds the one
-next to the executable.
+Debug builds read the repository's `.env`; release builds read the one next
+to the executable. `update` and `uninstall` refuse to run from a debug build.
+
+Everything that talks to the operating system sits behind a trait and is
+faked in the tests (WinRT, NetworkManager, the Windows registry, `cfgmgr32`,
+Apple's `usbmuxd`, sysfs, nl80211, GitHub), so the logic of both platforms is
+tested on either one. CI also runs the Linux binary against a real
+NetworkManager. Android is covered with real adapter descriptions and USB IDs,
+and was checked by hand with a phone.
+
+```
+src/
+  cli.rs, backend.rs, models.rs     command line, the backend contract, shared data
+  config.rs, selection.rs           .env and --interface/--source matching
+  phones.rs, usbmux.rs              what is a phone; reading an iPhone's name
+  http.rs, selfupdate.rs            downloads; update and uninstall
+  platforms/windows/                backend (against the Os trait), winrt, network (iphlpapi),
+                                    pnp (registry, cfgmgr32), phones, iphone (driver installer),
+                                    native (msi, wintrust, WinHTTP, UAC)
+  platforms/linux/                  backend, networkmanager (D-Bus via zbus), nl80211, sysfs
+```
+
+One test downloads the real iPhone installer from Apple and checks its hash
+and signature; it is skipped unless asked for:
+
+```bash
+cargo test -- --ignored real_driver
+```
 
 ## Releasing
 
-1. Bump `[project].version` in `pyproject.toml`, then run `uv lock` and
-   `uv export -o requirements.txt`.
+1. Bump `[package].version` in `Cargo.toml`, then run `cargo update -w`.
 2. If Apple pulled the pinned iPhone driver (`driver --install` reports it),
    update `DRIVER_URL`, `DRIVER_SHA256` and `DRIVER_VERSION` in
-   `src/hotspot_share/platforms/windows/iphone.py` from the
+   `src/platforms/windows/iphone.rs` from the
    `Apple.AppleMobileDeviceSupport` winget manifest
    (`winget show Apple.AppleMobileDeviceSupport`).
-3. Commit, then tag with the same version: `git tag v0.3.0 && git push --tags`.
+3. Commit, then tag with the same version: `git tag v1.0.0 && git push --tags`.
 
 The release workflow runs the tests, refuses tags that don't match the
-`pyproject.toml` version, builds `hotspot-share.exe`, smoke-tests it, and
-publishes it with a SHA-256 checksum.
-
-Pre-release tags (with a `-`, e.g. `v1.0.0-alpha.1`) build the Rust port
-instead: bump `[package].version` in `rust/Cargo.toml` (then `cargo update -w`
-in `rust/`), commit and tag. They are published as GitHub pre-releases and
-never marked latest.
+`Cargo.toml` version, builds `hotspot-share.exe` (static C runtime) and
+`hotspot-share-linux-x86_64` (static, musl), smoke-tests both and publishes
+them with SHA-256 checksums. Tags with a `-` (`v1.1.0-rc.1`) are published as
+pre-releases and are never marked latest, so `update` ignores them.
 
 ## Building
 
-The project uses [PyInstaller](https://pyinstaller.org/) to generate a standalone Windows executable.
-
 ```bash
-uv sync
-uv run pyinstaller --clean --noconfirm packaging/hotspot-share.spec
+cargo build --release
 ```
 
-The executable is generated at `dist/hotspot-share.exe`. Place the `.env` file
-alongside it (use `.env.example` as a template).
+The executable is `target/release/hotspot-share.exe` (or `hotspot-share`).
+Place the `.env` file alongside it (use `.env.example` as a template).

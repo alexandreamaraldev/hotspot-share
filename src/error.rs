@@ -23,7 +23,7 @@ impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Quote `value` the way Python's `repr` does, so messages match the Python build.
+/// Quote `value` the way Python's `repr` does, as messages always have.
 pub fn quote(value: &str) -> String {
     let delimiter = if value.contains('\'') && !value.contains('"') {
         '"'

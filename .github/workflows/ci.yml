@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   test:
-    name: Test (${{ matrix.os }}, py${{ matrix.python }})
+    name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
 
@@ -24,38 +24,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python: ["3.11", "3.14"]
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Install uv and Python
-        uses: astral-sh/setup-uv@v10.4.2
-        with:
-          version: "0.11.26"
-          python-version: ${{ matrix.python }}
-          enable-cache: true
-
-      - name: Install dependencies
-        run: uv sync --locked
-
-      - name: Run tests
-        run: uv run pytest
-
-  rust:
-    name: Rust (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-
-    defaults:
-      run:
-        working-directory: rust
 
     steps:
       - name: Checkout repository
@@ -66,8 +34,6 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
 
       - name: Check formatting
         run: cargo fmt --check
@@ -125,28 +91,3 @@ jobs:
           echo "HOTSPOT_SSID=test" > "$dir/.env"
           "$dir/hotspot-share" uninstall --yes
           [ ! -e "$dir/hotspot-share" ] && [ -e "$dir/.env" ]
-
-  lock:
-    name: Lockfile and requirements.txt
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.2
-        with:
-          version: "0.11.26"
-
-      - name: Check uv.lock matches pyproject.toml
-        run: uv lock --check
-
-      - name: Check requirements.txt matches uv.lock
-        run: |
-          uv export -o requirements.txt --quiet
-          git diff --exit-code requirements.txt || {
-            echo "::error file=requirements.txt::Out of date. Run: uv export -o requirements.txt"
-            exit 1
-          }

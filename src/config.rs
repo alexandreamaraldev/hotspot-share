@@ -58,9 +58,7 @@ pub fn load_env(path: &Path, environment: &mut HashMap<String, String>) -> io::R
 /// Locate `.env`: next to the executable in release builds, the repository root in debug builds.
 pub fn project_env_file() -> PathBuf {
     if cfg!(debug_assertions) {
-        return Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join(".env");
+        return Path::new(env!("CARGO_MANIFEST_DIR")).join(".env");
     }
     std::env::current_exe()
         .ok()

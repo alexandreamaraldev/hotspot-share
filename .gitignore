@@ -1,10 +1,5 @@
-# Python
-.venv/
-__pycache__/
-*.py[cod]
-
 # Rust
-rust/target/
+target/
 
 # Environment
 .env
@@ -12,8 +7,7 @@ rust/target/
 # Drivers
 driver*
 
-# PyInstaller
-build/
+# Release output
 dist/
 
 # Executables
