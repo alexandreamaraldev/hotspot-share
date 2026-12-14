@@ -150,7 +150,13 @@ impl Release {
 }
 
 fn http_error(what: &str) -> impl Fn(HttpError) -> Error + '_ {
-    move |error| Error::Hotspot(format!("Cannot download {what}: {error}"))
+    move |error| match error {
+        // GitHub allows 60 anonymous API requests an hour per IP address.
+        HttpError::Status(403 | 429) => Error::Hotspot(format!(
+            "Cannot download {what}: GitHub is rate-limiting this network ({error}). Try again in an hour."
+        )),
+        error => Error::Hotspot(format!("Cannot download {what}: {error}")),
+    }
 }
 
 fn latest_release(http: &dyn Http) -> Result<Release> {
@@ -724,6 +730,21 @@ mod tests {
             message.to_string(),
             "Cannot download the release list: HTTP 404"
         );
+    }
+
+    #[test]
+    fn rate_limits_are_explained() {
+        struct Limited;
+        impl Http for Limited {
+            fn get(&self, _url: &str) -> std::result::Result<Box<dyn Response>, HttpError> {
+                Err(HttpError::Status(403))
+            }
+        }
+        let install = Install::new("limited");
+        let message = update(&install.exe(), "1.0.0", ASSET, &Limited)
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("rate-limiting"), "{message}");
     }
 
     #[test]

@@ -87,7 +87,10 @@ jobs:
           cargo build --locked --release
           dir="$(mktemp -d)"
           cp target/release/hotspot-share "$dir/"
-          "$dir/hotspot-share" update | tee /dev/stderr | grep -Eq "is up to date|^Updated"
+          # Shared runner IPs often hit GitHub's anonymous API rate limit.
+          output="$("$dir/hotspot-share" update 2>&1 || true)"
+          echo "$output"
+          grep -Eq "is up to date|^Updated|rate-limiting" <<< "$output"
           echo "HOTSPOT_SSID=test" > "$dir/.env"
           "$dir/hotspot-share" uninstall --yes
           [ ! -e "$dir/hotspot-share" ] && [ -e "$dir/.env" ]
