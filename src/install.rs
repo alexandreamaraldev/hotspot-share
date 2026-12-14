@@ -161,6 +161,8 @@ pub trait Machine {
     fn ask(&mut self, question: &str, hidden: bool) -> Result<Option<String>>;
     fn say(&mut self, line: &str);
     fn on_path(&self, dir: &Path) -> bool;
+    /// Something in `PATH` that hides the install from some shells.
+    fn path_problem(&self, scope: Scope) -> Option<String>;
     /// Save the settings file, owned by the user (not root under sudo).
     fn save_settings(&mut self, path: &Path, contents: &str) -> Result<()>;
 }
@@ -272,6 +274,9 @@ pub fn install(
         if !reinstall {
             lines.push("Open a new terminal to run hotspot-share from anywhere.".to_owned());
         }
+        if let Some(warning) = machine.path_problem(scope) {
+            lines.push(warning);
+        }
     } else if !machine.on_path(&layout.dir) {
         lines.push(format!(
             "{} is not on your PATH: add export PATH=\"{}:$PATH\" to ~/.profile.",
@@ -329,6 +334,30 @@ impl Machine for System {
     fn on_path(&self, dir: &Path) -> bool {
         std::env::var_os("PATH")
             .is_some_and(|path| std::env::split_paths(&path).any(|entry| same_path(&entry, dir)))
+    }
+
+    fn path_problem(&self, scope: Scope) -> Option<String> {
+        #[cfg(windows)]
+        {
+            use crate::platforms::windows::path;
+            let current = path::value(scope == Scope::System).ok()?;
+            let entry = path::stray_quote(&current)?;
+            Some(format!(
+                "warning: the {} PATH has a stray quote in {entry}, so cmd.exe ignores every folder after it \
+                 (PowerShell does not). Remove the quote in Settings > System > About > Advanced system settings \
+                 > Environment Variables.",
+                if scope == Scope::System {
+                    "system"
+                } else {
+                    "user"
+                }
+            ))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = scope;
+            None
+        }
     }
 
     fn save_settings(&mut self, path: &Path, contents: &str) -> Result<()> {
@@ -537,6 +566,7 @@ mod tests {
         said: Vec<String>,
         placed: Vec<Scope>,
         on_path: bool,
+        path_problem: Option<String>,
     }
 
     impl Machine for FakeMachine {
@@ -562,6 +592,9 @@ mod tests {
         }
         fn on_path(&self, _dir: &Path) -> bool {
             self.on_path
+        }
+        fn path_problem(&self, _scope: Scope) -> Option<String> {
+            self.path_problem.clone()
         }
         fn save_settings(&mut self, path: &Path, contents: &str) -> Result<()> {
             config::write_private(path, contents).unwrap();
@@ -613,6 +646,29 @@ mod tests {
                 .any(|line| line.starts_with("Open a new terminal"))
         );
         assert!(lines.last().unwrap().starts_with("You can delete"));
+    }
+
+    #[test]
+    fn path_problems_are_reported() {
+        let scratch = Scratch::new("pathproblem");
+        config::write_private(&scratch.settings(), "").unwrap();
+        let mut machine = FakeMachine {
+            path_problem: Some("warning: stray quote".into()),
+            ..Default::default()
+        };
+        let lines = install(
+            &scratch.source(),
+            Scope::System,
+            &scratch.layout(true),
+            &scratch.settings(),
+            None,
+            &mut machine,
+        )
+        .unwrap();
+        assert!(
+            lines.contains(&"warning: stray quote".to_owned()),
+            "{lines:?}"
+        );
     }
 
     #[test]

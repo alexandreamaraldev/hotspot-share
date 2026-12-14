@@ -23,6 +23,14 @@ pub fn with(current: &str, dir: &str) -> Option<String> {
     })
 }
 
+/// The entry with an unbalanced `"`: `cmd.exe` then ignores every entry after
+/// it (PowerShell and `where` do not), so programs installed later vanish there.
+pub fn stray_quote(current: &str) -> Option<&str> {
+    current
+        .split(';')
+        .find(|entry| entry.matches('"').count() % 2 == 1)
+}
+
 /// `current` without `dir`, or `None` when it is not there.
 pub fn without(current: &str, dir: &str) -> Option<String> {
     let kept: Vec<&str> = current
@@ -33,7 +41,7 @@ pub fn without(current: &str, dir: &str) -> Option<String> {
 }
 
 #[cfg(windows)]
-pub use registry::{add, remove};
+pub use registry::{add, remove, value};
 
 #[cfg(windows)]
 mod registry {
@@ -179,6 +187,11 @@ mod registry {
         }
     }
 
+    /// The current `PATH` (system or user) as stored, variables unexpanded.
+    pub fn value(system: bool) -> Result<String> {
+        read(&open(system)?).map(|(value, _)| value)
+    }
+
     /// Append `dir`; `false` when it was already there.
     pub fn add(system: bool, dir: &str) -> Result<bool> {
         edit(system, |current| super::with(current, dir))
@@ -270,6 +283,16 @@ mod tests {
             r"%SystemRoot%\system32;C:\Tools;"
         );
         assert_eq!(without(r"C:\Tools", DIR), None);
+    }
+
+    #[test]
+    fn unbalanced_quotes_are_found() {
+        let broken = r#"C:\Go\bin;C:\Program Files\WireGuard";C:\Docker"#;
+        assert_eq!(stray_quote(broken), Some(r#"C:\Program Files\WireGuard""#));
+        assert_eq!(
+            stray_quote(r#"C:\Tools;"C:\Program Files\App";C:\Go"#),
+            None
+        );
     }
 
     #[test]
