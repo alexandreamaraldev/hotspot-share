@@ -6,6 +6,7 @@ pub mod iphone;
 pub mod native;
 #[cfg(windows)]
 pub mod network;
+pub mod path;
 pub mod phones;
 pub mod pnp;
 #[cfg(windows)]

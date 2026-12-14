@@ -33,17 +33,24 @@ generic netlink to count clients. No external commands are spawned, except
 1. Get the program from the
    [releases](https://github.com/alexandreamaraldev/hotspot-share/releases):
    `hotspot-share.exe` on Windows, `hotspot-share-linux-x86_64` on Linux (a
-   static binary for any distribution: `chmod +x` it, and rename it to
-   `hotspot-share` if you like). Each has a `.sha256` next to it.
-2. Create a `.env` next to it (copy `.env.example`) with the hotspot name and a
-   password of at least 8 characters:
+   static binary for any distribution; `chmod +x` it first). Each has a
+   `.sha256` next to it.
+2. Install it, from the folder you downloaded it to:
 
    ```powershell
-   Copy-Item .env.example .env   # then edit HOTSPOT_SSID and HOTSPOT_PASSWORD
+   .\hotspot-share.exe install          # Windows: asks for administrator rights
    ```
 
-   `.env` is ignored by Git, so your password is never committed.
+   ```bash
+   sudo ./hotspot-share-linux-x86_64 install   # Linux
+   ```
+
+   It asks for the hotspot name and a password (8 to 63 characters) and
+   saves them for you. Then open a new terminal.
 3. `hotspot-share list` to see what can be shared, then `hotspot-share start`.
+
+You can also skip the install and run the downloaded file directly (a
+portable copy): put a `.env` next to it, copied from `.env.example`.
 
 ### Requirements
 
@@ -63,30 +70,60 @@ generic netlink to count clients. No external commands are spawned, except
 | `status` | State, SSID, transmitter and connected clients (default command) |
 | `driver` | Is what a phone needs to tether over USB present? (iPhone and Android) |
 | `driver --install` | Windows: download and install Apple's iPhone driver (`--force` reinstalls) |
+| `install` | Copy the program to a real folder, put it on `PATH` and save the hotspot name and password (`--user`: just for you) |
 | `update` | Replace the program with the latest GitHub release |
 | `uninstall` | Turn the hotspot off and remove the program |
 
 Also `--version` and `--help`. `list`, `status`, `stop` and `driver` work
-without a `.env`; only `start` needs `HOTSPOT_SSID` and `HOTSPOT_PASSWORD`.
+without settings; only `start` needs `HOTSPOT_SSID` and `HOTSPOT_PASSWORD`.
 
-## Updating and uninstalling
+## Installing, updating and uninstalling
+
+`hotspot-share install` installs for every user of the computer:
+
+| | Program | On `PATH` |
+| --- | --- | --- |
+| Windows | `C:\Program Files\hotspot-share\hotspot-share.exe` (asks for administrator rights) | added to the system `PATH` |
+| Linux | `/usr/local/bin/hotspot-share` (run it with `sudo`) | already there |
+
+`install --user` installs just for you, without administrator rights:
+`%LOCALAPPDATA%\Programs\hotspot-share` (added to your `PATH`) on Windows,
+`~/.local/bin` on Linux. Only the copy and the `PATH` change need
+administrator rights; nothing else runs elevated, and using the hotspot never
+does.
+
+Settings (the hotspot name and password) are per user, never next to a shared
+program:
+
+| | Settings file |
+| --- | --- |
+| Windows | `%APPDATA%\hotspot-share\.env` |
+| Linux | `~/.config/hotspot-share/.env` (`$XDG_CONFIG_HOME` if set), readable only by you |
+
+`install` keeps an existing settings file, copies a `.env` found next to the
+downloaded program, or asks for the name and password (the password is not
+shown while you type). Without a terminal it only says where the file goes.
+A `.env` next to the executable still wins, so a portable copy keeps working.
+Variables already set in the environment win over both.
 
 `hotspot-share update` asks GitHub for the latest release, downloads the
 executable built for your system (`hotspot-share.exe`, or
 `hotspot-share-linux-x86_64`), checks it against the `.sha256` published
 with it and swaps it in. It never installs an older or equal version. On
-Linux it downloads with `curl`; in a root-owned folder such as
-`/usr/local/bin` run it with `sudo`.
+Linux it downloads with `curl`. An install for every user asks for
+administrator rights on Windows; on Linux run `sudo hotspot-share update`.
 
 `hotspot-share uninstall` asks before removing the program, then turns the
 hotspot off (on Linux it also deletes the `hotspot-share` profile saved in
-NetworkManager). The `.env` next to it, which holds the hotspot name and
-password, is deleted only if you say yes:
+NetworkManager). An installed copy is removed with its folder and `PATH`
+entry (asking for administrator rights, or `sudo` on Linux). The settings
+file, which holds the hotspot name and password, is deleted only if you say
+yes:
 
 ```bash
-hotspot-share uninstall          # asks twice: the program, then .env
-hotspot-share uninstall --yes    # no questions, keeps .env
-hotspot-share uninstall --yes --purge   # no questions, deletes .env too
+hotspot-share uninstall          # asks twice: the program, then the settings
+hotspot-share uninstall --yes    # no questions, keeps the settings
+hotspot-share uninstall --yes --purge   # no questions, deletes the settings too
 ```
 
 Apple's iPhone driver is not removed (other programs may use it): remove
@@ -221,7 +258,8 @@ cargo run -- list
 ```
 
 Debug builds read the repository's `.env`; release builds read the one next
-to the executable. `update` and `uninstall` refuse to run from a debug build.
+to the executable, then the per-user settings file. `install`, `update` and
+`uninstall` refuse to run from a debug build.
 
 Everything that talks to the operating system sits behind a trait and is
 faked in the tests (WinRT, NetworkManager, the Windows registry, `cfgmgr32`,
@@ -236,7 +274,8 @@ src/
   config.rs, selection.rs           .env and --interface/--source matching
   phones.rs, usbmux.rs              what is a phone; reading an iPhone's name
   http.rs, selfupdate.rs            downloads; update and uninstall
-  platforms/windows/                backend (against the Os trait), winrt, network (iphlpapi),
+  install.rs                        install (elevated step, settings prompts)
+  platforms/windows/                backend (against the Os trait), winrt, network (iphlpapi), path (PATH in the registry),
                                     pnp (registry, cfgmgr32), phones, iphone (driver installer),
                                     native (msi, wintrust, WinHTTP, UAC)
   platforms/linux/                  backend, networkmanager (D-Bus via zbus), nl80211, sysfs
@@ -272,7 +311,8 @@ cargo build --release
 ```
 
 The executable is `target/release/hotspot-share.exe` (or `hotspot-share`).
-Place the `.env` file alongside it (use `.env.example` as a template).
+Run `target/release/hotspot-share install`, or place a `.env` alongside it
+(use `.env.example` as a template).
 
 ## License
 

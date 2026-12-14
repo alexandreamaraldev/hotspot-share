@@ -91,3 +91,25 @@ jobs:
           echo "HOTSPOT_SSID=test" > "$dir/.env"
           "$dir/hotspot-share" uninstall --yes
           [ ! -e "$dir/hotspot-share" ] && [ -e "$dir/.env" ]
+
+      # sudo install: binary in /usr/local/bin, settings in the invoking user's
+      # ~/.config (owned by them, mode 600); then the same with --user.
+      - name: Smoke test install (linux)
+        if: runner.os == 'Linux'
+        run: |
+          dir="$(mktemp -d)"
+          cp target/release/hotspot-share "$dir/hotspot-share-linux-x86_64"
+          printf 'HOTSPOT_SSID="ci"\nHOTSPOT_PASSWORD="ci-password"\n' > "$dir/.env"
+          sudo "$dir/hotspot-share-linux-x86_64" install < /dev/null
+          [ "$(command -v hotspot-share)" = /usr/local/bin/hotspot-share ]
+          hotspot-share --version
+          config="$HOME/.config/hotspot-share/.env"
+          [ "$(stat -c '%U %a' "$config")" = "$USER 600" ]
+          hotspot-share install < /dev/null | grep -q "already installed"
+          sudo hotspot-share uninstall --yes --purge
+          [ ! -e /usr/local/bin/hotspot-share ] && [ ! -e "$config" ]
+
+          "$dir/hotspot-share-linux-x86_64" install --user < /dev/null
+          [ -x "$HOME/.local/bin/hotspot-share" ] && [ -e "$config" ]
+          "$HOME/.local/bin/hotspot-share" uninstall --yes
+          [ ! -e "$HOME/.local/bin/hotspot-share" ] && [ -e "$config" ]

@@ -47,7 +47,7 @@ pub fn load_env(path: &Path, environment: &mut HashMap<String, String>) -> io::R
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
-        let value = value.trim().trim_matches(['"', '\'']);
+        let value = unquote(value.trim());
         environment
             .entry(key.trim().to_owned())
             .or_insert_with(|| value.to_owned());
@@ -55,16 +55,77 @@ pub fn load_env(path: &Path, environment: &mut HashMap<String, String>) -> io::R
     Ok(())
 }
 
-/// Locate `.env`: next to the executable in release builds, the repository root in debug builds.
-pub fn project_env_file() -> PathBuf {
-    if cfg!(debug_assertions) {
-        return Path::new(env!("CARGO_MANIFEST_DIR")).join(".env");
+/// One pair of matching quotes around a value is not part of it.
+fn unquote(value: &str) -> &str {
+    let bytes = value.as_bytes();
+    match bytes {
+        [first @ (b'"' | b'\''), .., last] if first == last => &value[1..value.len() - 1],
+        _ => value,
     }
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-        .unwrap_or_default()
-        .join(".env")
+}
+
+/// `KEY="value"` lines that [`load_env`] reads back unchanged.
+pub fn format_env(pairs: &[(&str, &str)]) -> String {
+    pairs
+        .iter()
+        .map(|(key, value)| format!("{key}=\"{value}\"\n"))
+        .collect()
+}
+
+/// Write `contents` to `path`, readable only by its owner where the OS allows.
+pub fn write_private(path: &Path, contents: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(contents.as_bytes())
+    }
+    #[cfg(not(unix))]
+    fs::write(path, contents)
+}
+
+/// The `.env` next to the executable: a portable copy keeps its settings there.
+pub fn portable_env_file() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.join(".env"))
+}
+
+/// Per-user settings: `%APPDATA%\hotspot-share\.env`, `~/.config/hotspot-share/.env`.
+///
+/// Under `sudo` this is the invoking user's file, not root's.
+pub fn user_env_file() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = match crate::platforms::sudo_user_home() {
+        Some(home) => Some(home.join(".config")),
+        None => std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))),
+    };
+    Some(base?.join("hotspot-share").join(".env"))
+}
+
+/// The settings file in use: the repository's `.env` in debug builds; else the
+/// one next to the executable, then the per-user one.
+pub fn env_file() -> Option<PathBuf> {
+    if cfg!(debug_assertions) {
+        return Some(Path::new(env!("CARGO_MANIFEST_DIR")).join(".env"));
+    }
+    [portable_env_file(), user_env_file()]
+        .into_iter()
+        .flatten()
+        .find(|path| path.is_file())
 }
 
 /// Read settings from `environment` (plus `env_file`), apply non-empty overrides and validate when required.
@@ -103,7 +164,8 @@ pub fn validate_credentials(settings: &HotspotSettings) -> Result<()> {
     let (Some(ssid), Some(password)) = (settings.ssid.as_deref(), settings.password.as_deref())
     else {
         return Err(Error::Config(
-            "Set HOTSPOT_SSID and HOTSPOT_PASSWORD in .env (copy .env.example first).".to_owned(),
+            "Set HOTSPOT_SSID and HOTSPOT_PASSWORD: run hotspot-share install, or create a .env (copy .env.example)."
+                .to_owned(),
         ));
     };
     if ssid.len() > MAX_SSID_BYTES {
@@ -296,6 +358,37 @@ mod tests {
                 ("HOTSPOT_PASSWORD", "a=b=c123"),
                 ("HOTSPOT_SOURCE", "Ethernet 3")
             ])
+        );
+    }
+
+    #[test]
+    fn written_values_read_back_unchanged() {
+        let tricky = [
+            "plain-password",
+            "with spaces inside",
+            " leading and trailing ",
+            "ends with quote\"",
+            "'single'",
+            "\"double\"",
+            "hash # and = sign",
+            "Café ☕",
+        ];
+        for value in tricky {
+            let file = TempFile::new(Some(&format_env(&[("HOTSPOT_PASSWORD", value)])));
+            let mut values = HashMap::new();
+            load_env(&file.0, &mut values).unwrap();
+            assert_eq!(values["HOTSPOT_PASSWORD"], value, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn hand_written_quotes_still_work() {
+        let file = TempFile::new(Some("A='x'\nB=\"y\"\nC=\"\nD=it's\n"));
+        let mut values = HashMap::new();
+        load_env(&file.0, &mut values).unwrap();
+        assert_eq!(
+            values,
+            env(&[("A", "x"), ("B", "y"), ("C", "\""), ("D", "it's")])
         );
     }
 

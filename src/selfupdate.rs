@@ -114,7 +114,7 @@ pub fn remove_leftovers(exe: &Path) {
     let _ = fs::remove_file(sibling(exe, ".old"));
 }
 
-fn io_error(action: &str, path: &Path, error: io::Error) -> Error {
+pub(crate) fn io_error(action: &str, path: &Path, error: io::Error) -> Error {
     let hint = if error.kind() == io::ErrorKind::PermissionDenied {
         if cfg!(windows) {
             " Run it again as administrator."
@@ -185,8 +185,11 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Swap `staged` in for `exe`. Windows lets a running exe be renamed but not
 /// replaced, so it moves aside to `<exe>.old`, removed on the next start.
-fn replace(exe: &Path, staged: &Path) -> io::Result<()> {
+pub(crate) fn replace(exe: &Path, staged: &Path) -> io::Result<()> {
     if cfg!(windows) {
+        if !exe.exists() {
+            return fs::rename(staged, exe);
+        }
         let old = sibling(exe, ".old");
         let _ = fs::remove_file(&old);
         fs::rename(exe, &old)?;
@@ -246,7 +249,29 @@ pub fn update(exe: &Path, current: &str, asset: &str, http: &dyn Http) -> Result
     }
 
     let staged = sibling(exe, ".new");
-    fs::write(&staged, &binary).map_err(|error| io_error("write", &staged, error))?;
+    if let Err(error) = fs::write(&staged, &binary) {
+        #[cfg(windows)]
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            // Installed for every user: the administrator step swaps it in.
+            let staged =
+                std::env::temp_dir().join(format!("hotspot-share-{}.exe", std::process::id()));
+            fs::write(&staged, &binary).map_err(|error| io_error("write", &staged, error))?;
+            let arguments = format!(
+                "{} \"{}\" \"{}\"",
+                crate::install::ELEVATED_REPLACE,
+                staged.display(),
+                exe.display()
+            );
+            let result = crate::install::elevate(&arguments, "Update");
+            let _ = fs::remove_file(&staged);
+            result?;
+            return Ok(format!(
+                "Updated hotspot-share {current} -> {}.",
+                release.tag.trim_start_matches('v')
+            ));
+        }
+        return Err(io_error("write", &staged, error));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -270,7 +295,10 @@ pub trait Uninstaller {
     fn confirm(&mut self, question: &str) -> Result<bool>;
     /// Stop the hotspot and drop what the OS keeps for it.
     fn forget_hotspot(&mut self) -> Result<()>;
-    /// Remove the running executable; a line saying what happened.
+    /// Fail early, before anything is touched, if `exe` cannot be removed.
+    fn check_removable(&mut self, exe: &Path) -> Result<()>;
+    /// Remove the running executable (and its install folder and PATH entry);
+    /// a line saying what happened.
     fn remove_executable(&mut self, exe: &Path) -> Result<String>;
 }
 
@@ -283,7 +311,7 @@ pub struct Options {
 
 pub fn uninstall(
     exe: &Path,
-    env_file: &Path,
+    env_file: Option<&Path>,
     options: &Options,
     system: &mut dyn Uninstaller,
 ) -> Result<Vec<String>> {
@@ -292,30 +320,44 @@ pub fn uninstall(
             "hotspot-share was installed with winget: run winget uninstall {WINGET_ID}"
         )));
     }
+    system.check_removable(exe)?;
     if !options.yes && !system.confirm(&format!("Remove hotspot-share ({})?", exe.display()))? {
         return Ok(vec!["Nothing removed.".to_owned()]);
     }
-    let has_env = env_file.is_file();
-    let delete_env = has_env
-        && (options.purge
-            || (!options.yes
-                && system.confirm(&format!(
-                    "Also delete {} (hotspot name and password)?",
-                    env_file.display()
-                ))?));
+    let env_file = env_file.filter(|path| path.is_file());
+    let delete_env = match env_file {
+        Some(path) => {
+            options.purge
+                || (!options.yes
+                    && system.confirm(&format!(
+                        "Also delete {} (hotspot name and password)?",
+                        path.display()
+                    ))?)
+        }
+        None => false,
+    };
 
     let mut lines = Vec::new();
     if let Err(error) = system.forget_hotspot() {
         lines.push(format!("warning: could not turn the hotspot off: {error}"));
     }
-    if delete_env {
-        fs::remove_file(env_file).map_err(|error| io_error("delete", env_file, error))?;
-        lines.push(format!("Deleted {}.", env_file.display()));
-    } else if has_env {
-        lines.push(format!(
+    match env_file {
+        Some(path) if delete_env => {
+            fs::remove_file(path).map_err(|error| io_error("delete", path, error))?;
+            // The per-user settings folder is hotspot-share's own: drop it once empty.
+            if let Some(folder) = path
+                .parent()
+                .filter(|folder| folder.ends_with("hotspot-share"))
+            {
+                let _ = fs::remove_dir(folder);
+            }
+            lines.push(format!("Deleted {}.", path.display()));
+        }
+        Some(path) => lines.push(format!(
             "Kept {} (hotspot name and password).",
-            env_file.display()
-        ));
+            path.display()
+        )),
+        None => {}
     }
     lines.push(system.remove_executable(exe)?);
     if cfg!(windows) {
@@ -361,29 +403,96 @@ impl Uninstaller for System<'_> {
         }
     }
 
+    fn check_removable(&mut self, exe: &Path) -> Result<()> {
+        let folder = exe.parent().unwrap_or(exe);
+        if cfg!(windows) || crate::install::writable(folder) {
+            return Ok(()); // Windows asks for administrator rights when needed
+        }
+        Err(Error::Hotspot(format!(
+            "Cannot remove {}: it was installed for every user. Run it with sudo.",
+            exe.display()
+        )))
+    }
+
     fn remove_executable(&mut self, exe: &Path) -> Result<String> {
-        remove_running(exe).map_err(|error| io_error("remove", exe, error))
+        let Some((scope, layout)) = crate::install::installed_scope(exe) else {
+            return remove_running(exe).map_err(|error| io_error("remove", exe, error));
+        };
+        if crate::install::writable(&layout.dir) {
+            remove_install(&layout, scope)?;
+        } else {
+            #[cfg(windows)]
+            crate::install::elevate(
+                &format!("{} {}", crate::install::ELEVATED_UNINSTALL, scope.flag()),
+                "Uninstall",
+            )?;
+            #[cfg(not(windows))]
+            return Err(io_error(
+                "remove",
+                exe,
+                io::ErrorKind::PermissionDenied.into(),
+            ));
+        }
+        Ok(format!(
+            "Removed {}.",
+            if layout.owned {
+                &layout.dir
+            } else {
+                &layout.exe
+            }
+            .display()
+        ))
     }
 }
 
-/// Windows keeps a running exe locked: a hidden `cmd` deletes it once this process exits.
+/// Remove an installed copy: its folder and `PATH` entry on Windows, the file elsewhere.
+pub fn remove_install(layout: &crate::install::Layout, scope: crate::install::Scope) -> Result<()> {
+    #[cfg(windows)]
+    {
+        if layout.owned {
+            crate::platforms::windows::path::remove(
+                scope == crate::install::Scope::System,
+                &layout.dir.to_string_lossy(),
+            )?;
+            return delete_later(
+                &format!("rmdir /s /q \"{}\"", layout.dir.display()),
+                &layout.dir,
+            )
+            .map_err(|error| io_error("remove", &layout.dir, error));
+        }
+    }
+    let _ = scope;
+    remove_running(&layout.exe)
+        .map(drop)
+        .map_err(|error| io_error("remove", &layout.exe, error))
+}
+
+/// Windows keeps a running exe locked: a hidden `cmd` runs `command` until
+/// `target` is gone (up to a minute), which happens once this process exits.
 #[cfg(windows)]
-fn remove_running(exe: &Path) -> io::Result<String> {
+fn delete_later(command: &str, target: &Path) -> io::Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let staged = sibling(exe, ".old");
-    let _ = fs::remove_file(&staged);
-    fs::rename(exe, &staged)?;
     std::process::Command::new("cmd.exe")
         .raw_arg(format!(
-            "/d /c ping -n 3 127.0.0.1 >nul & del /f /q \"{}\"",
-            staged.display()
+            "/d /c for /l %i in (1,1,30) do @(ping -n 3 127.0.0.1 >nul & {command} 2>nul & if not exist \"{}\" exit /b 0)",
+            target.display()
         ))
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn()?;
+        .spawn()
+        .map(drop)
+}
+
+/// A portable copy: moved aside, then deleted once this process exits.
+#[cfg(windows)]
+fn remove_running(exe: &Path) -> io::Result<String> {
+    let staged = sibling(exe, ".old");
+    let _ = fs::remove_file(&staged);
+    fs::rename(exe, &staged)?;
+    delete_later(&format!("del /f /q \"{}\"", staged.display()), &staged)?;
     Ok(format!("Removed {}.", exe.display()))
 }
 
@@ -633,7 +742,15 @@ mod tests {
             yes: true,
             purge: true,
         };
-        assert!(uninstall(exe, &exe.with_file_name(".env"), &options, &mut system).is_err());
+        assert!(
+            uninstall(
+                exe,
+                Some(&exe.with_file_name(".env")),
+                &options,
+                &mut system
+            )
+            .is_err()
+        );
         assert!(system.events.is_empty());
     }
 
@@ -663,6 +780,9 @@ mod tests {
             self.events.push("forget".into());
             Err(Error::Hotspot("NetworkManager is not running".into()))
         }
+        fn check_removable(&mut self, _exe: &Path) -> Result<()> {
+            Ok(())
+        }
         fn remove_executable(&mut self, exe: &Path) -> Result<String> {
             self.events.push("remove".into());
             fs::remove_file(exe).unwrap();
@@ -677,7 +797,7 @@ mod tests {
     ) -> (Vec<String>, Vec<String>) {
         fs::write(install.env(), "HOTSPOT_PASSWORD=secret").unwrap();
         let mut system = FakeSystem::answering(answers);
-        let lines = uninstall(&install.exe(), &install.env(), &options, &mut system).unwrap();
+        let lines = uninstall(&install.exe(), Some(&install.env()), &options, &mut system).unwrap();
         (lines, system.events)
     }
 
