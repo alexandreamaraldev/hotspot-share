@@ -4,6 +4,7 @@ version = "1.0.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Share an internet connection through a Wi-Fi hotspot."
+license = "GPL-3.0-only"
 publish = false
 
 [dependencies]

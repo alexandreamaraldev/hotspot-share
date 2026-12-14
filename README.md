@@ -273,3 +273,9 @@ cargo build --release
 
 The executable is `target/release/hotspot-share.exe` (or `hotspot-share`).
 Place the `.env` file alongside it (use `.env.example` as a template).
+
+## License
+
+GPL-3.0: see [LICENSE](LICENSE). You may use, study, change and share it; a
+modified version you distribute must stay under the same license, with its
+source code available.
