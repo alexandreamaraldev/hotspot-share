@@ -318,14 +318,15 @@ pub fn main() -> ExitCode {
     if let Some(code) = install::elevated_main(&std::env::args().collect::<Vec<_>>()) {
         return code;
     }
-    let cli = Cli::parse();
-    if let Err(error) = cli.validate() {
-        error.exit();
-    }
+    // Before parsing: --version and --help exit inside it.
     if cfg!(all(windows, not(debug_assertions)))
         && let Ok(exe) = std::env::current_exe()
     {
         selfupdate::remove_leftovers(&exe);
+    }
+    let cli = Cli::parse();
+    if let Err(error) = cli.validate() {
+        error.exit();
     }
     let result = match cli.command {
         Command::Install => self_install(&cli),
