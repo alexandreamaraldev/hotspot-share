@@ -45,8 +45,8 @@ generic netlink to count clients. No external commands are spawned, except
    sudo ./hotspot-share-linux-x86_64 install   # Linux
    ```
 
-   It asks for the hotspot name and a password (8 to 63 characters) and
-   saves them for you. Then open a new terminal.
+   It asks for the hotspot name and a password (8 to 63 characters, typed
+   twice) and saves them for you. Then open a new terminal.
 3. `hotspot-share list` to see what can be shared, then `hotspot-share start`.
 
 You can also skip the install and run the downloaded file directly (a

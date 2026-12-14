@@ -176,6 +176,13 @@ fn ask_credentials(machine: &mut dyn Machine) -> Result<Option<(String, String)>
         let Some(password) = machine.ask("Password (8-63 characters): ", true)? else {
             return Ok(None);
         };
+        let Some(repeated) = machine.ask("Repeat the password: ", true)? else {
+            return Ok(None);
+        };
+        if repeated != password {
+            machine.say("The passwords do not match.");
+            continue;
+        }
         let (ssid, password) = (
             ssid.trim().to_owned(),
             password.trim_end_matches(['\r', '\n']).to_owned(),
@@ -540,7 +547,10 @@ mod tests {
             Ok(())
         }
         fn ask(&mut self, question: &str, hidden: bool) -> Result<Option<String>> {
-            assert_eq!(hidden, question.starts_with("Password"));
+            assert_eq!(
+                hidden,
+                question.starts_with("Password") || question.starts_with("Repeat")
+            );
             Ok(self
                 .answers
                 .pop_front()
@@ -569,7 +579,11 @@ mod tests {
     fn installs_and_asks_for_the_settings() {
         let scratch = Scratch::new("asks");
         let mut machine = FakeMachine {
-            answers: VecDeque::from([Some("My Hotspot"), Some("p@ss \"word\"")]),
+            answers: VecDeque::from([
+                Some("My Hotspot"),
+                Some("p@ss \"word\""),
+                Some("p@ss \"word\""),
+            ]),
             ..Default::default()
         };
         let layout = scratch.layout(true);
@@ -607,9 +621,12 @@ mod tests {
         let answers = [
             Some("Home"),
             Some("short"),
+            Some("short"),
             Some(""),
             Some("longenough"),
+            Some("longenough"),
             Some("Home"),
+            Some("longenough"),
             Some("longenough"),
         ];
         let mut machine = FakeMachine {
@@ -636,10 +653,41 @@ mod tests {
     }
 
     #[test]
+    fn the_password_must_be_typed_the_same_twice() {
+        let scratch = Scratch::new("twice");
+        let answers = [
+            Some("Home"),
+            Some("password1"),
+            Some("password2"),
+            Some("Home"),
+            Some("password1"),
+            Some("password1"),
+        ];
+        let mut machine = FakeMachine {
+            answers: VecDeque::from(answers),
+            ..Default::default()
+        };
+        install(
+            &scratch.source(),
+            Scope::User,
+            &scratch.layout(true),
+            &scratch.settings(),
+            None,
+            &mut machine,
+        )
+        .unwrap();
+        assert_eq!(machine.said, ["The passwords do not match."]);
+        assert_eq!(
+            read_settings(&scratch.settings())["HOTSPOT_PASSWORD"],
+            "password1"
+        );
+    }
+
+    #[test]
     fn gives_up_after_three_bad_answers() {
         let scratch = Scratch::new("giveup");
         let mut machine = FakeMachine {
-            answers: VecDeque::from([Some("x"), Some("short")].repeat(3)),
+            answers: VecDeque::from([Some("x"), Some("short"), Some("short")].repeat(3)),
             ..Default::default()
         };
         let error = install(

@@ -67,11 +67,14 @@ mod registry {
     }
 
     fn open(system: bool) -> Result<Key> {
-        let (root, subkey) = if system {
-            (HKEY_LOCAL_MACHINE, SYSTEM_KEY)
+        if system {
+            open_key(HKEY_LOCAL_MACHINE, SYSTEM_KEY)
         } else {
-            (HKEY_CURRENT_USER, USER_KEY)
-        };
+            open_key(HKEY_CURRENT_USER, USER_KEY)
+        }
+    }
+
+    fn open_key(root: HKEY, subkey: PCWSTR) -> Result<Key> {
         let mut key = HKEY::default();
         // SAFETY: valid key/out pointer; creates HKCU\Environment if a profile lacks it.
         unsafe {
@@ -165,10 +168,13 @@ mod registry {
     }
 
     fn edit(system: bool, change: impl Fn(&str) -> Option<String>) -> Result<bool> {
-        let key = open(system)?;
-        let (current, kind) = read(&key)?;
+        edit_key(&open(system)?, change)
+    }
+
+    fn edit_key(key: &Key, change: impl Fn(&str) -> Option<String>) -> Result<bool> {
+        let (current, kind) = read(key)?;
         match change(&current) {
-            Some(updated) => write(&key, &updated, kind).map(|()| true),
+            Some(updated) => write(key, &updated, kind).map(|()| true),
             None => Ok(false),
         }
     }
@@ -181,6 +187,38 @@ mod registry {
     /// Remove `dir`; `false` when it was not there.
     pub fn remove(system: bool, dir: &str) -> Result<bool> {
         edit(system, |current| super::without(current, dir))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use ::windows::Win32::System::Registry::RegDeleteTreeW;
+
+        /// Against a scratch key in HKCU, never the real PATH.
+        #[test]
+        fn the_value_type_survives_add_and_remove() {
+            const SCRATCH: PCWSTR = w!(r"Software\hotspot-share-path-test");
+            for kind in [REG_EXPAND_SZ, REG_SZ] {
+                let key = open_key(HKEY_CURRENT_USER, SCRATCH).unwrap();
+                let original = r"%SystemRoot%\system32;C:\Tools";
+                write(&key, original, kind).unwrap();
+                assert!(edit_key(&key, |current| super::super::with(current, r"C:\hs")).unwrap());
+                let (added, added_kind) = read(&key).unwrap();
+                assert_eq!(
+                    (added.as_str(), added_kind),
+                    (r"%SystemRoot%\system32;C:\Tools;C:\hs", kind)
+                );
+                assert!(
+                    edit_key(&key, |current| super::super::without(current, r"C:\hs")).unwrap()
+                );
+                assert_eq!(read(&key).unwrap(), (original.to_owned(), kind));
+                drop(key);
+                // SAFETY: deletes only the scratch key created above.
+                unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, SCRATCH) }
+                    .ok()
+                    .unwrap();
+            }
+        }
     }
 }
 
