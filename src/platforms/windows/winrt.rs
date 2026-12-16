@@ -1,6 +1,7 @@
 //! [`Os`] on top of the Windows Runtime and iphlpapi.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use ::windows::Devices::WiFi::WiFiAdapter;
 use ::windows::Networking::Connectivity::{
@@ -10,6 +11,7 @@ use ::windows::Networking::NetworkOperators::{
     NetworkOperatorTetheringAccessPointConfiguration, NetworkOperatorTetheringManager,
     NetworkOperatorTetheringOperationResult, TetheringOperationalState, TetheringWiFiBand,
 };
+use ::windows::Win32::Foundation::ERROR_NOT_SUPPORTED;
 use ::windows::core::{GUID, HSTRING};
 
 use super::backend::{AdapterInfo, Manager, OperationResult, Os, Profile, TetheringState};
@@ -22,7 +24,13 @@ use crate::usbmux;
 
 impl From<::windows::core::Error> for Error {
     fn from(error: ::windows::core::Error) -> Self {
-        Error::Hotspot(format!("Windows API call failed: {error}"))
+        let message = format!("Windows API call failed: {error}");
+        // What every tethering call returns while Windows restarts the adapter.
+        if error.code() == ERROR_NOT_SUPPORTED.to_hresult() {
+            Error::Busy(message)
+        } else {
+            Error::Hotspot(message)
+        }
     }
 }
 
@@ -124,6 +132,14 @@ impl Os for WinRt {
             NetworkOperatorTetheringManager::GetTetheringCapabilityFromConnectionProfile(profile)?
                 .0,
         )
+    }
+
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+
+    fn notify(&self, message: &str) {
+        eprintln!("{message}");
     }
 
     fn manager(

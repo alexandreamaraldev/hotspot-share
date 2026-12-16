@@ -9,12 +9,16 @@ pub enum Error {
     Config(String),
     /// The operating system cannot manage the hotspot.
     Hotspot(String),
+    /// The Wi-Fi adapter is restarting: the same call works moments later.
+    Busy(String),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Config(message) | Error::Hotspot(message) => f.write_str(message),
+            Error::Config(message) | Error::Hotspot(message) | Error::Busy(message) => {
+                f.write_str(message)
+            }
         }
     }
 }

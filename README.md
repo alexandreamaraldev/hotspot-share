@@ -243,6 +243,7 @@ labelled.
 | iPhone is not in `list` | Not trusted, the cable only charges, or Apple's driver is missing: `hotspot-share driver`. |
 | Android is not in `list` | USB tethering is off (it turns itself off when the cable is unplugged), or the cable only charges. |
 | `Source '...' has no internet access` | The chosen connection is up but offline. |
+| `The Wi-Fi adapter is not ready; trying again...` (Windows) | Some adapters need a restart before broadcasting again after `stop`. `start` waits and retries on its own, usually for 15 to 25 seconds. If it still fails, turn Wi-Fi off and on or reconnect the adapter. |
 | `Mobile Hotspot is unavailable for ...` | Windows refuses to tether that connection (some carrier-managed connections). |
 | `... is not the default route` (Linux) | NetworkManager shares through the default route; see the Linux note above. |
 

@@ -4,6 +4,7 @@
 //! the real APIs and the tests below with fakes.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use crate::backend::HotspotBackend;
 use crate::config::HotspotSettings;
@@ -48,6 +49,19 @@ pub struct OperationResult {
 
 pub const CAPABILITY_ENABLED: i32 = 0;
 pub const STATUS_SUCCESS: i32 = 0;
+pub const STATUS_UNKNOWN: i32 = 1;
+pub const STATUS_OPERATION_IN_PROGRESS: i32 = 6;
+
+/// Some Wi-Fi drivers (seen on a Realtek RTL8192EU) cannot broadcast again after
+/// a hotspot was turned off: Windows waits 10 s, fails with UNKNOWN and restarts
+/// the adapter. One or two further attempts then succeed, within about 15 s.
+const START_ATTEMPTS: u32 = 8;
+const START_RETRY_DELAY: Duration = Duration::from_secs(1);
+/// No new attempt after this long, as each one may take 10 s to fail.
+const START_DEADLINE: Duration = Duration::from_secs(40);
+/// `status` and `stop` only have to outlast the adapter's restart.
+const READY_ATTEMPTS: u32 = 10;
+const READY_DELAY: Duration = Duration::from_millis(500);
 
 /// `TetheringCapability` names in UPPER_SNAKE_CASE.
 pub fn capability_name(value: i32) -> String {
@@ -126,6 +140,9 @@ pub trait Os {
         progress: &mut dyn FnMut(&str),
     ) -> Result<Option<String>>;
     fn capability(&self, profile: &Self::Profile) -> Result<i32>;
+    fn sleep(&self, duration: Duration);
+    /// Tell the user why a command is taking long.
+    fn notify(&self, message: &str);
     fn manager(&self, profile: &Self::Profile, wifi: &Self::Wifi) -> Result<Self::Manager>;
 }
 
@@ -292,6 +309,42 @@ impl<O: Os> WindowsHotspotBackend<O> {
         let manager = self.os.manager(&source.native, &transmitter.native)?;
         Ok((manager, transmitter.model))
     }
+
+    /// Run `action` again while the Wi-Fi adapter is restarting.
+    fn when_ready<T>(&self, action: impl Fn() -> Result<T>) -> Result<T> {
+        for _ in 1..READY_ATTEMPTS {
+            match action() {
+                Err(Error::Busy(_)) => self.os.sleep(READY_DELAY),
+                result => return result,
+            }
+        }
+        action()
+    }
+
+    /// One attempt at turning the hotspot on with `manager`.
+    fn try_start(&self, manager: &O::Manager) -> Result<Attempt> {
+        if manager.state()? == TetheringState::On {
+            return Ok(Attempt::AlreadyOn);
+        }
+        manager.configure(
+            self.settings.ssid.as_deref().unwrap_or_default(),
+            self.settings.password.as_deref().unwrap_or_default(),
+        )?;
+        let result = manager.start()?;
+        let transient = matches!(result.status, STATUS_UNKNOWN | STATUS_OPERATION_IN_PROGRESS);
+        match check(result, "start") {
+            Ok(()) => Ok(Attempt::Started),
+            Err(error) if transient => Ok(Attempt::Failed(error)),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+enum Attempt {
+    Started,
+    AlreadyOn,
+    /// Windows gave no reason: worth another attempt.
+    Failed(Error),
 }
 
 impl<O: Os> HotspotBackend for WindowsHotspotBackend<O> {
@@ -304,38 +357,70 @@ impl<O: Os> HotspotBackend for WindowsHotspotBackend<O> {
     }
 
     fn start(&self) -> Result<bool> {
-        let (manager, _) = self.manager(true)?;
-        if manager.state()? == TetheringState::On {
-            return Ok(false);
+        let began = Instant::now();
+        let mut transmitter: Option<String> = None;
+        let mut attempt = 1;
+        loop {
+            let retrying = attempt > 1;
+            let failure = match self.manager(true) {
+                // The adapter is gone for a moment while it restarts: do not
+                // move the hotspot to another one meanwhile.
+                Ok((_, found)) if transmitter.as_ref().is_some_and(|id| *id != found.id) => {
+                    Error::Hotspot("The Wi-Fi adapter disappeared while starting.".to_owned())
+                }
+                Ok((manager, found)) => {
+                    transmitter = Some(found.id);
+                    match self.try_start(&manager) {
+                        Ok(Attempt::Started) => return Ok(true),
+                        // On a retry, the previous attempt got there after all.
+                        Ok(Attempt::AlreadyOn) => return Ok(retrying),
+                        Ok(Attempt::Failed(error)) | Err(error @ Error::Busy(_)) => error,
+                        Err(error) => return Err(error),
+                    }
+                }
+                // Mid-restart the adapter or its connection may be missing too.
+                Err(error) if retrying || matches!(error, Error::Busy(_)) => error,
+                Err(error) => return Err(error),
+            };
+            if attempt >= START_ATTEMPTS || began.elapsed() >= START_DEADLINE {
+                return Err(Error::Hotspot(format!(
+                    "{failure} (after {attempt} attempts). Turn Wi-Fi off and on, or reconnect the Wi-Fi adapter, \
+                     and try again."
+                )));
+            }
+            if !retrying {
+                self.os
+                    .notify("The Wi-Fi adapter is not ready; trying again...");
+            }
+            attempt += 1;
+            self.os.sleep(START_RETRY_DELAY);
         }
-        manager.configure(
-            self.settings.ssid.as_deref().unwrap_or_default(),
-            self.settings.password.as_deref().unwrap_or_default(),
-        )?;
-        check(manager.start()?, "start")?;
-        Ok(true)
     }
 
     fn stop(&self) -> Result<bool> {
-        let (manager, _) = self.manager(false)?;
-        if manager.state()? == TetheringState::Off {
-            return Ok(false);
-        }
-        check(manager.stop()?, "stop")?;
-        Ok(true)
+        self.when_ready(|| {
+            let (manager, _) = self.manager(false)?;
+            if manager.state()? == TetheringState::Off {
+                return Ok(false);
+            }
+            check(manager.stop()?, "stop")?;
+            Ok(true)
+        })
     }
 
     fn status(&self) -> Result<HotspotStatus> {
-        let (manager, transmitter) = self.manager(false)?;
-        if manager.state()? != TetheringState::On {
-            return Ok(HotspotStatus::default());
-        }
-        Ok(HotspotStatus {
-            active: true,
-            ssid: Some(manager.ssid()?),
-            transmitter: Some(transmitter.name),
-            clients: Some(manager.client_count()?),
-            max_clients: Some(manager.max_client_count()?),
+        self.when_ready(|| {
+            let (manager, transmitter) = self.manager(false)?;
+            if manager.state()? != TetheringState::On {
+                return Ok(HotspotStatus::default());
+            }
+            Ok(HotspotStatus {
+                active: true,
+                ssid: Some(manager.ssid()?),
+                transmitter: Some(transmitter.name),
+                clients: Some(manager.client_count()?),
+                max_clients: Some(manager.max_client_count()?),
+            })
         })
     }
 
@@ -433,6 +518,7 @@ mod tests {
     use super::*;
     use crate::models::PhoneKind;
     use std::cell::RefCell;
+    use std::collections::VecDeque;
     use std::rc::Rc;
 
     const WIFI: &str = "0f32332e-bbf1-4224-a3a7-c3157f45de75";
@@ -446,6 +532,13 @@ mod tests {
         started: bool,
         stopped: bool,
         start_result: Option<OperationResult>,
+        /// Results of the first starts, before `start_result`.
+        first_starts: VecDeque<i32>,
+        starts: u32,
+        /// Outcomes of the first manager creations.
+        creations: VecDeque<Result<()>>,
+        slept: Duration,
+        notices: Vec<String>,
         /// (profile name, wifi guid) the manager was created from.
         created_from: Option<(String, String)>,
     }
@@ -462,7 +555,16 @@ mod tests {
             Ok(())
         }
         fn start(&self) -> Result<OperationResult> {
-            self.0.borrow_mut().started = true;
+            let mut state = self.0.borrow_mut();
+            state.started = true;
+            state.starts += 1;
+            if let Some(status) = state.first_starts.pop_front() {
+                return Ok(OperationResult {
+                    status,
+                    message: String::new(),
+                });
+            }
+            drop(state);
             Ok(self
                 .0
                 .borrow()
@@ -595,7 +697,15 @@ mod tests {
         fn capability(&self, _: &String) -> Result<i32> {
             Ok(self.capability)
         }
+        fn sleep(&self, duration: Duration) {
+            self.manager.0.borrow_mut().slept += duration;
+        }
+        fn notify(&self, message: &str) {
+            self.manager.0.borrow_mut().notices.push(message.to_owned());
+        }
         fn manager(&self, profile: &String, wifi: &String) -> Result<FakeManager> {
+            let outcome = self.manager.0.borrow_mut().creations.pop_front();
+            outcome.unwrap_or(Ok(()))?;
             self.manager.0.borrow_mut().created_from = Some((profile.clone(), wifi.clone()));
             Ok(self.manager.clone())
         }
@@ -969,5 +1079,81 @@ mod tests {
         assert_eq!(capability_name(7), "DISABLED_BY_SYSTEM_CAPABILITY");
         assert_eq!(status_name(11), "BAND_INTERFERENCE");
         assert_eq!(status_name(-1), "-1");
+    }
+
+    fn busy() -> Error {
+        Error::Busy("not supported".into())
+    }
+
+    #[test]
+    fn start_retries_while_the_adapter_restarts() {
+        // As seen on a Realtek RTL8192EU: UNKNOWN, 0x80070032, UNKNOWN, then on.
+        let os = FakeOs::new();
+        {
+            let mut state = os.manager.0.borrow_mut();
+            state.first_starts = VecDeque::from([STATUS_UNKNOWN, STATUS_UNKNOWN]);
+            state.creations = VecDeque::from([Ok(()), Err(busy())]);
+        }
+        let backend = backend(os, None, None);
+        assert!(backend.start().unwrap());
+        let state = backend.os.manager.0.borrow();
+        assert_eq!(state.starts, 3);
+        assert_eq!(state.slept, START_RETRY_DELAY * 3);
+        assert_eq!(state.notices.len(), 1);
+    }
+
+    #[test]
+    fn start_retries_when_the_first_call_finds_the_adapter_restarting() {
+        let os = FakeOs::new();
+        os.manager.0.borrow_mut().creations = VecDeque::from([Err(busy())]);
+        assert!(backend(os, None, None).start().unwrap());
+    }
+
+    #[test]
+    fn start_gives_up_with_the_reason_and_advice() {
+        let os = FakeOs::new();
+        os.manager.0.borrow_mut().first_starts = VecDeque::from(vec![STATUS_UNKNOWN; 50]);
+        let backend = backend(os, None, None);
+        let message = error(backend.start());
+        assert!(
+            message.starts_with(
+                "Failed to start the hotspot: UNKNOWN (after 8 attempts). Turn Wi-Fi off and on"
+            ),
+            "{message}"
+        );
+        assert_eq!(backend.os.manager.0.borrow().starts, START_ATTEMPTS);
+    }
+
+    #[test]
+    fn start_does_not_retry_failures_with_a_reason() {
+        const WI_FI_DEVICE_OFF: i32 = 3;
+        let os = FakeOs::new();
+        os.manager.0.borrow_mut().first_starts = VecDeque::from([WI_FI_DEVICE_OFF]);
+        let backend = backend(os, None, None);
+        assert_eq!(
+            error(backend.start()),
+            "Failed to start the hotspot: WI_FI_DEVICE_OFF"
+        );
+        let state = backend.os.manager.0.borrow();
+        assert_eq!((state.starts, state.slept), (1, Duration::ZERO));
+    }
+
+    #[test]
+    fn status_and_stop_wait_for_the_adapter() {
+        let os = FakeOs::new();
+        set_state(&os, TetheringState::On);
+        os.manager.0.borrow_mut().creations = VecDeque::from([Err(busy()), Err(busy())]);
+        let backend = backend(os, None, None);
+        assert!(backend.status().unwrap().active);
+        backend.os.manager.0.borrow_mut().creations = VecDeque::from([Err(busy())]);
+        assert!(backend.stop().unwrap());
+        assert_eq!(backend.os.manager.0.borrow().slept, READY_DELAY * 3);
+    }
+
+    #[test]
+    fn a_permanently_unsupported_call_is_reported() {
+        let os = FakeOs::new();
+        os.manager.0.borrow_mut().creations = VecDeque::from(vec![Err(busy()); 50]);
+        assert_eq!(error(backend(os, None, None).status()), "not supported");
     }
 }
