@@ -8,7 +8,8 @@ license = "GPL-3.0-only"
 publish = false
 
 [dependencies]
-clap = { version = "4.6.10", features = ["derive"] }
+# Every default feature except "suggestions": src/suggest.rs is the only matcher.
+clap = { version = "4.6.10", default-features = false, features = ["std", "color", "help", "usage", "error-context", "derive"] }
 plist = "1.10"
 serde_json = "1.0.157"
 sha2 = "0.11.3"

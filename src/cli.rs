@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::process::ExitCode;
 
-use clap::error::ErrorKind;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser, ValueEnum};
 
 use crate::backend::{HotspotBackend, get_backend};
@@ -11,6 +11,7 @@ use crate::config::{self, Overrides};
 use crate::error::{Error, Result};
 use crate::suggest;
 use crate::{install, selfupdate};
+use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 
 use crate::models::{DriverStatus, HotspotStatus, Source, Transmitter};
@@ -28,6 +29,10 @@ pub enum Command {
     Update,
     /// Turn the hotspot off and remove this program
     Uninstall,
+    /// Print help
+    Help,
+    /// Print version
+    Version,
 }
 
 #[derive(Debug, Parser)]
@@ -102,68 +107,86 @@ impl Cli {
     }
 }
 
-fn parse_cli() -> Cli {
-    let mut args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-
-    let error = match Cli::try_parse_from(&args) {
-        Ok(cli) => return cli,
-        Err(error) => error,
-    };
-    // Only a mistyped word gets a suggestion, and only when someone can answer.
-    if !matches!(
-        error.kind(),
-        ErrorKind::InvalidValue | ErrorKind::UnknownArgument
-    ) || !io::stdin().is_terminal()
-    {
-        error.exit();
-    }
-
-    const OPTIONS: &[&str] = &[
-        "--interface",
-        "--source",
-        "--install",
-        "--force",
-        "--user",
-        "--yes",
-        "--purge",
-        "--help",
-        "--version",
-    ];
-
-    const COMMANDS: &[&str] = &[
-        "list",
-        "start",
-        "stop",
-        "status",
-        "driver",
-        "install",
-        "update",
-        "uninstall",
-    ];
-
-    if let Some(input) = args.get(1).and_then(|arg| arg.to_str()) {
-        let candidates = if input.starts_with('-') {
-            OPTIONS
-        } else {
-            COMMANDS
-        };
-
-        if let Some(command) = suggest::closest(input, candidates) {
-            eprint!("Did you mean '{command}'? [y/N] ");
-            let _ = io::stderr().flush();
-
-            let mut answer = String::new();
-
-            if io::stdin().read_line(&mut answer).is_ok()
-                && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
-            {
-                args[1] = command.into();
-                return Cli::parse_from(args);
-            }
+/// The closest valid word to the one clap rejected, and the arguments with it in place.
+fn suggestion(error: &clap::Error, args: &[OsString]) -> Option<(String, Vec<OsString>)> {
+    let (context, candidates): (_, Vec<String>) = match error.kind() {
+        ErrorKind::InvalidValue => (
+            ContextKind::InvalidValue,
+            Command::value_variants()
+                .iter()
+                .filter_map(|command| Some(command.to_possible_value()?.get_name().to_owned()))
+                .collect(),
+        ),
+        ErrorKind::UnknownArgument => {
+            let mut cli = Cli::command();
+            cli.build();
+            let options = cli.get_arguments().filter_map(|arg| arg.get_long());
+            (
+                ContextKind::InvalidArg,
+                options.map(|long| format!("--{long}")).collect(),
+            )
         }
-    }
+        _ => return None,
+    };
+    let Some(ContextValue::String(wrong)) = error.get(context) else {
+        return None;
+    };
+    let candidates: Vec<&str> = candidates.iter().map(String::as_str).collect();
+    let word = suggest::closest(wrong, &candidates)?;
 
-    error.exit()
+    // The same text may also be a valid value (`--source lst lst`): replace the
+    // occurrence that makes this error go away.
+    (1..args.len()).find_map(|index| {
+        let rest = args[index].to_str()?.strip_prefix(wrong.as_str())?;
+        if !rest.is_empty() && !rest.starts_with('=') {
+            return None;
+        }
+        let mut fixed = args.to_vec();
+        fixed[index] = format!("{word}{rest}").into();
+        let solved = match Cli::try_parse_from(&fixed) {
+            Ok(_) => true,
+            Err(next) => next.kind() != error.kind() || next.get(context) != error.get(context),
+        };
+        solved.then(|| (word.to_owned(), fixed))
+    })
+}
+
+/// Shows the suggestion as clap's own "tip:" line.
+fn with_tip(mut error: clap::Error, word: String) -> clap::Error {
+    let tip = if error.kind() == ErrorKind::InvalidValue {
+        ContextKind::SuggestedValue
+    } else {
+        ContextKind::SuggestedArg
+    };
+    error.insert(tip, ContextValue::String(word));
+    error
+}
+
+/// Parses the arguments. A mistyped word is asked about in a terminal and is a
+/// tip in the error message everywhere else.
+fn parse_cli() -> Cli {
+    let mut args: Vec<OsString> = std::env::args_os().collect();
+    loop {
+        let error = match Cli::try_parse_from(&args) {
+            Ok(cli) => return cli,
+            Err(error) => error,
+        };
+        let Some((word, fixed)) = suggestion(&error, &args) else {
+            error.exit();
+        };
+        if !io::stdin().is_terminal() {
+            with_tip(error, word).exit();
+        }
+        eprint!("Did you mean '{word}'? [y/N] ");
+        let _ = io::stderr().flush();
+        let mut answer = String::new();
+        if io::stdin().read_line(&mut answer).is_err()
+            || !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+        {
+            error.exit();
+        }
+        args = fixed;
+    }
 }
 
 pub fn format_transmitters(transmitters: &[Transmitter]) -> Vec<String> {
@@ -310,7 +333,11 @@ fn run_with_progress(
         Command::Start | Command::Status => format_status(&backend.status()?),
         Command::Stop if backend.stop()? => vec!["Hotspot off.".to_owned()],
         Command::Stop => vec!["Hotspot is already off.".to_owned()],
-        Command::Install | Command::Update | Command::Uninstall => {
+        Command::Install
+        | Command::Update
+        | Command::Uninstall
+        | Command::Help
+        | Command::Version => {
             unreachable!("handled before the backend")
         }
     })
@@ -397,6 +424,14 @@ pub fn main() -> ExitCode {
         Command::Install => self_install(&cli),
         Command::Update => self_update(),
         Command::Uninstall => self_uninstall(&cli),
+        Command::Help => Ok(vec![
+            Cli::command()
+                .render_long_help()
+                .to_string()
+                .trim_end()
+                .to_owned(),
+        ]),
+        Command::Version => Ok(vec![Cli::command().render_version().trim_end().to_owned()]),
         _ => config::load_settings(
             cli.command == Command::Start,
             std::env::vars().collect::<HashMap<_, _>>(),
@@ -428,6 +463,62 @@ mod tests {
             Cli::try_parse_from(std::iter::once("hotspot-share").chain(args.iter().copied()))?;
         cli.validate()?;
         Ok(cli)
+    }
+
+    /// The suggested word and the corrected arguments.
+    fn suggest(args: &[&str]) -> Option<(String, Vec<String>)> {
+        let args: Vec<OsString> = std::iter::once("hotspot-share")
+            .chain(args.iter().copied())
+            .map(Into::into)
+            .collect();
+        let error = Cli::try_parse_from(&args).unwrap_err();
+        let (word, fixed) = super::suggestion(&error, &args)?;
+        let fixed = fixed.into_iter().skip(1);
+        Some((word, fixed.map(|arg| arg.into_string().unwrap()).collect()))
+    }
+
+    #[test]
+    fn mistyped_words_are_corrected_wherever_they_are() {
+        for (typed, word, fixed) in [
+            (&["lst"][..], "list", &["list"][..]),
+            (&["helpe"], "help", &["help"]),
+            (&["INSTALL"], "install", &["install"]),
+            (&["--versoin"], "--version", &["--version"]),
+            (&["-i", "x", "strt"], "start", &["-i", "x", "start"]),
+            (
+                &["start", "--sorce", "x"],
+                "--source",
+                &["start", "--source", "x"],
+            ),
+            (
+                &["start", "--sorce=x"],
+                "--source",
+                &["start", "--source=x"],
+            ),
+            (
+                &["--source", "lst", "lst"],
+                "list",
+                &["--source", "lst", "list"],
+            ),
+        ] {
+            let fixed = fixed.iter().map(|arg| arg.to_string()).collect();
+            assert_eq!(suggest(typed), Some((word.to_owned(), fixed)), "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_similar_is_not_corrected() {
+        for typed in [&["banana"][..], &["start", "--banana"], &["start", "lst"]] {
+            assert_eq!(suggest(typed), None, "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn only_our_matcher_gives_tips() {
+        let error = Cli::try_parse_from(["hotspot-share", "lst"]).unwrap_err();
+        assert!(!error.to_string().contains("similar"), "{error}");
+        let error = super::with_tip(error, "list".to_owned()).to_string();
+        assert!(error.contains("a similar value exists: 'list'"), "{error}");
     }
 
     #[test]
