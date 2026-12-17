@@ -76,6 +76,8 @@ portable copy): put a `.env` next to it, copied from `.env.example`.
 
 Also `--version` and `--help`. `list`, `status`, `stop` and `driver` work
 without settings; only `start` needs `HOTSPOT_SSID` and `HOTSPOT_PASSWORD`.
+If you mistype a command in a terminal (`hotspot-share lst`), it suggests the
+closest one and runs it if you answer `y`.
 
 ## Installing, updating and uninstalling
 

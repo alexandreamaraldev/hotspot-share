@@ -11,4 +11,5 @@ pub mod phones;
 pub mod platforms;
 pub mod selection;
 pub mod selfupdate;
+mod suggest;
 pub mod usbmux;

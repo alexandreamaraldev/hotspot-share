@@ -9,8 +9,9 @@ use clap::{CommandFactory, Parser, ValueEnum};
 use crate::backend::{HotspotBackend, get_backend};
 use crate::config::{self, Overrides};
 use crate::error::{Error, Result};
+use crate::suggest;
 use crate::{install, selfupdate};
-use std::io::Write;
+use std::io::{self, IsTerminal, Write};
 
 use crate::models::{DriverStatus, HotspotStatus, Source, Transmitter};
 
@@ -99,6 +100,70 @@ impl Cli {
             source: self.source.clone(),
         }
     }
+}
+
+fn parse_cli() -> Cli {
+    let mut args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+
+    let error = match Cli::try_parse_from(&args) {
+        Ok(cli) => return cli,
+        Err(error) => error,
+    };
+    // Only a mistyped word gets a suggestion, and only when someone can answer.
+    if !matches!(
+        error.kind(),
+        ErrorKind::InvalidValue | ErrorKind::UnknownArgument
+    ) || !io::stdin().is_terminal()
+    {
+        error.exit();
+    }
+
+    const OPTIONS: &[&str] = &[
+        "--interface",
+        "--source",
+        "--install",
+        "--force",
+        "--user",
+        "--yes",
+        "--purge",
+        "--help",
+        "--version",
+    ];
+
+    const COMMANDS: &[&str] = &[
+        "list",
+        "start",
+        "stop",
+        "status",
+        "driver",
+        "install",
+        "update",
+        "uninstall",
+    ];
+
+    if let Some(input) = args.get(1).and_then(|arg| arg.to_str()) {
+        let candidates = if input.starts_with('-') {
+            OPTIONS
+        } else {
+            COMMANDS
+        };
+
+        if let Some(command) = suggest::closest(input, candidates) {
+            eprint!("Did you mean '{command}'? [y/N] ");
+            let _ = io::stderr().flush();
+
+            let mut answer = String::new();
+
+            if io::stdin().read_line(&mut answer).is_ok()
+                && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+            {
+                args[1] = command.into();
+                return Cli::parse_from(args);
+            }
+        }
+    }
+
+    error.exit()
 }
 
 pub fn format_transmitters(transmitters: &[Transmitter]) -> Vec<String> {
@@ -324,7 +389,7 @@ pub fn main() -> ExitCode {
     {
         selfupdate::remove_leftovers(&exe);
     }
-    let cli = Cli::parse();
+    let cli = parse_cli();
     if let Err(error) = cli.validate() {
         error.exit();
     }
