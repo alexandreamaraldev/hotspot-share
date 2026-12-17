@@ -11,7 +11,7 @@ pub fn closest<'a>(input: &str, candidates: &'a [&str]) -> Option<&'a str> {
             let distance = levenshtein(&input, candidate);
             (candidate, distance)
         })
-        .filter(|(_, distance)| *distance > && *distance <= 2)
+        .filter(|(_, distance)| *distance <= 2)
         .min_by_key(|(_, distance)| *distance)
         .map(|(candidate, _)| candidate)
 }
